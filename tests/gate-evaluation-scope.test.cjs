@@ -29,6 +29,8 @@ const {
   remergeDiffSupported,
   SCOPE_EXCLUSION_PATHSPECS,
 } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
+const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@test.io',
@@ -82,7 +84,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     const b = commit(repo, 'src/b.js', 'feat(03-01): b');
     summarize(repo, [a, b]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.source, 'task-commits');
     assert.equal(scope.reason, null);
@@ -98,7 +100,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     commit(repo, 'other/quick-task.js', 'fix(quick): unrelated work');
     const b = commit(repo, 'src/b.js', 'feat(03-01): b');
     summarize(repo, [a, b]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.files, ['src/a.js', 'src/b.js']);
     assert.deepEqual(scope.outsideUnion, ['other/quick-task.js']);
   });
@@ -108,7 +110,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a]);
     commit(repo, 'src/later-phase.js', 'feat(04-01): next phase');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.files, ['src/a.js']);
   });
 
@@ -119,7 +121,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const side = commit(repo, 'src/side.js', 'feat(03-01): side only');
     repo.git('checkout', 'main');
     summarize(repo, [a, side]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.files, ['src/a.js']);
     assert.deepEqual(scope.unreachable, [side]);
   });
@@ -127,7 +129,7 @@ describe('resolveEvaluationScope — phase unit', () => {
   test('[negative] no SUMMARY degrades to the phase range and says why', () => {
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(03-01): a');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'no-summary');
     assert.equal(scope.source, 'phase-range');
@@ -139,7 +141,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(03-01): a');
     commit(repo, `${PHASE_DIR}/03-01-SUMMARY.md`, 'docs(03-01): summary', '# Summary\n\n## Task Commits\n\nnone\n\n## Next\n');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'no-task-commit-rows');
     assert.deepEqual(scope.files, ['src/a.js']);
@@ -150,7 +152,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     commit(repo, 'src/a.js', 'feat(03-01): a');
     const ghost = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
     summarize(repo, [ghost]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'no-reachable-task-commits');
     assert.deepEqual(scope.unreachable, [ghost]);
@@ -161,7 +163,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const repo = makeRepo();
     const planning = commit(repo, `${PHASE_DIR}/03-01-NOTES.md`, 'docs(03-01): notes');
     summarize(repo, [planning]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'empty-after-exclusions');
     assert.equal(scope.source, 'phase-range');
@@ -170,7 +172,7 @@ describe('resolveEvaluationScope — phase unit', () => {
   test('[negative] a phase directory git never saw has no anchor: unresolvable, not empty', () => {
     const repo = makeRepo();
     write(repo.dir, '.planning/phases/04-fresh/04-CONTEXT.md', 'untracked\n');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '4' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '4' });
     assert.equal(scope.status, 'unresolvable');
     assert.match(scope.reason, /no-phase-start-anchor$/);
     assert.deepEqual(scope.files, []);
@@ -178,7 +180,7 @@ describe('resolveEvaluationScope — phase unit', () => {
 
   test('[negative] an unknown phase is unresolvable', () => {
     const repo = makeRepo();
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '9' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '9' });
     assert.equal(scope.status, 'unresolvable');
     assert.equal(scope.reason, 'phase-dir-not-found');
   });
@@ -190,7 +192,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     repo.git('rm', 'src/gone.js');
     repo.git('commit', '-m', 'chore: later removal');
     summarize(repo, [keep, gone]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.changedFiles, ['src/gone.js', 'src/keep.js']);
     assert.deepEqual(scope.files, ['src/keep.js']);
     assert.deepEqual(scope.missingOnDisk, ['src/gone.js']);
@@ -205,7 +207,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     repo.git('merge', '--no-ff', 'side', '-m', 'feat(03-01): merge side');
     const merge = repo.git('rev-parse', 'HEAD');
     summarize(repo, [task, merge]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.files, ['src/merged.js']);
     assert.deepEqual(scope.commits[1].files, []);
@@ -216,7 +218,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     const b = commit(repo, 'src/b.js', 'feat(03-01): b');
     summarize(repo, [a, b]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { since: a });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { since: a });
     assert.deepEqual(scope.files, ['src/b.js']);
     assert.equal(scope.rangeBase, a);
   });
@@ -229,7 +231,7 @@ describe('resolveEvaluationScope — phase unit', () => {
     repo.git('add', 'src/a.js');
     repo.git('commit', '-m', 'feat(03-01): a and lockfile');
     summarize(repo, [repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.files, ['src/a.js']);
     assert.ok(SCOPE_EXCLUSION_PATHSPECS.includes(':!package-lock.json'));
   });
@@ -265,13 +267,132 @@ function divergedRepo() {
   return { repo, task };
 }
 
+// ─── #6272: a signed commit must be read whatever the user's `log.showSignature` ──
+// With `log.showSignature=true` git prints the signature check (`gpg:` lines) before a signed commit's record, so a
+// log parser that expects a sha first dropped the commit. A fake `gpg.program` stands in for a real key: git runs it
+// for any commit carrying a `gpgsig` header and prints what it writes, exactly as it would for a real signature.
+describe('resolveEvaluationScope — signed commits with log.showSignature=true (#6272)', () => {
+  const skipWindows = process.platform === 'win32' && 'the fake gpg.program is a POSIX shell script';
+
+  /** A repo whose git config shows signatures and verifies them with a fake gpg that prints `gpg:` lines. */
+  function signingRepo() {
+    const repo = makeRepo();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-fake-gpg-'));
+    dirs.push(bin);
+    const gpg = path.join(bin, 'fakegpg');
+    fs.writeFileSync(gpg, '#!/bin/sh\necho "gpg: Signature made Mon Nov 20 2023" >&2\necho "gpg: Good signature from \\"Test\\"" >&2\necho "[GNUPG:] GOODSIG 1234 Test"\nexit 0\n', { mode: 0o755 });
+    repo.git('config', 'gpg.program', gpg);
+    repo.git('config', 'log.showSignature', 'true');
+    repo.bin = bin;
+    return repo;
+  }
+
+  /** Commit `rel` with a `gpgsig` header (written as a raw commit object); returns the full sha. */
+  function signedCommit(repo, rel, message) {
+    write(repo.dir, rel, `${rel}\n`);
+    repo.git('add', rel);
+    const tree = repo.git('write-tree');
+    const parent = repo.git('rev-parse', 'HEAD');
+    const body = `tree ${tree}\nparent ${parent}\nauthor Test <test@test.io> 1700000000 +0000\ncommitter Test <test@test.io> 1700000000 +0000\n`
+      + `gpgsig -----BEGIN PGP SIGNATURE-----\n \n fakesignature\n -----END PGP SIGNATURE-----\n\n${message}\n`;
+    const file = path.join(repo.bin, `commit-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    fs.writeFileSync(file, body);
+    const sha = repo.git('hash-object', '-t', 'commit', '-w', file);
+    repo.git('update-ref', 'HEAD', sha);
+    repo.git('reset', '--hard', 'HEAD');
+    return sha;
+  }
+
+  test('[control] the fixture really makes git print the signature check before a record', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    signedCommit(repo, 'src/a.js', 'feat(03-01): signed');
+    const shown = repo.git('log', '-n1', '--format=%H%x1f%s');
+    assert.match(shown, /^gpg: /m, 'with the setting on, gpg lines come before the record');
+    assert.equal(repo.git('log', '-n1', '--no-show-signature', '--format=%H%x1f%s').split('\x1f')[1], 'feat(03-01): signed');
+  });
+
+  test('[regression] the task commits a SUMMARY names are read when one is signed', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    const a = signedCommit(repo, 'src/a.js', 'feat(03-01): signed task');
+    const b = commit(repo, 'src/b.js', 'feat(03-01): plain task');
+    summarize(repo, [a, b]);
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(scope.status, 'resolved');
+    assert.deepEqual(scope.commits.map((c) => c.sha), [a, b]);
+    assert.deepEqual(scope.changedFiles, ['src/a.js', 'src/b.js']);
+  });
+
+  test('[regression] the phase-range commits are read when one is signed', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    const a = signedCommit(repo, 'src/a.js', 'feat(03-01): signed work');
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(scope.source, 'phase-range');
+    assert.ok(scope.commits.some((c) => c.sha === a), `the signed commit must be listed: ${JSON.stringify(scope.commits)}`);
+    assert.deepEqual(scope.changedFiles, ['src/a.js']);
+  });
+
+  test('[regression] a plan-subject lookup lists a signed commit', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    const a = signedCommit(repo, 'src/a.js', 'feat(03-01): signed work');
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { includeFiles: true });
+    assert.deepEqual(scope.commits.map((c) => c.sha), [a]);
+    assert.deepEqual(scope.changedFiles, ['src/a.js']);
+  });
+
+  test('[contract] every git log and git show the resolver runs states --no-show-signature, on every path', { skip: skipWindows }, () => {
+    const logs = [];
+    const runner = (args, opts) => {
+      if (args.includes('log') || args.includes('show')) logs.push(args);
+      return realExecGit(args, opts);
+    };
+    const repo = signingRepo();
+    const a = signedCommit(repo, 'src/a.js', 'feat(03-01): signed work');
+    summarize(repo, [a]);
+    resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
+    resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { execGit: runner, includeFiles: true });
+    const diverged = divergedRepo();
+    diverged.repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
+    summarize(diverged.repo, [diverged.task, diverged.repo.git('rev-parse', 'HEAD')]);
+    resolveEvaluationScope(resolveProjectContext(diverged.repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
+    assert.ok(logs.some((argv) => argv.includes('show')), 'the merge scenario runs git show');
+    assert.ok(logs.some((argv) => argv.includes('log')), 'the resolver runs git log');
+    for (const argv of logs) {
+      const flag = argv.indexOf('--no-show-signature');
+      assert.ok(flag !== -1, `git ${argv.join(' ')} must state --no-show-signature`);
+      const dashes = argv.indexOf('--');
+      assert.ok(dashes === -1 || flag < dashes, `git ${argv.join(' ')}: the flag must come before the pathspec separator`);
+      if (argv.includes('--name-only')) {
+        assert.ok(argv.includes('diff.relative=false'), `git ${argv.join(' ')} lists names, so it must not honor diff.relative`);
+      }
+    }
+  });
+
+  test('[regression] the all-branches and commits-only reads list a signed commit', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    const a = signedCommit(repo, 'src/a.js', 'feat(03-01): signed work');
+    const allBranches = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { allBranches: true, includeFiles: true });
+    assert.deepEqual(allBranches.commits.map((c) => c.sha), [a]);
+    assert.deepEqual(allBranches.changedFiles, ['src/a.js']);
+    const commitsOnly = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { commitsOnly: true });
+    assert.deepEqual(commitsOnly.commits.map((c) => c.sha), [a]);
+  });
+
+  test('[control] an unsigned history resolves the same with the setting on', { skip: skipWindows }, () => {
+    const repo = signingRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): plain');
+    summarize(repo, [a]);
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.deepEqual(scope.changedFiles, ['src/a.js']);
+  });
+});
+
 describe('resolveEvaluationScope — merge commits contribute only their own changes (#5751)', () => {
   test('[regression] a clean catch-up merge (base merged INTO the phase) adds none of the base files', () => {
     const { repo, task } = divergedRepo();
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
     const merge = repo.git('rev-parse', 'HEAD');
     summarize(repo, [task, merge]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
     assert.deepEqual(scope.commits[1].files, []);
@@ -289,7 +410,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     repo.git('commit', '-m', 'chore: catch up with main');
     const merge = repo.git('rev-parse', 'HEAD');
     summarize(repo, [task, merge]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.commits[1].files, ['src/shared.js']);
     assert.deepEqual(scope.changedFiles, ['src/phase.js', 'src/shared.js']);
     assert.ok(!scope.changedFiles.includes('src/base.js'));
@@ -303,8 +424,8 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     intoBase.repo.git('checkout', 'main');
     intoBase.repo.git('merge', '--no-ff', 'phase', '-m', 'chore: land phase');
     summarize(intoBase.repo, [intoBase.task, intoBase.repo.git('rev-parse', 'HEAD')]);
-    const a = resolveEvaluationScope(catchUp.repo.dir, { kind: 'phase', phase: '3' });
-    const b = resolveEvaluationScope(intoBase.repo.dir, { kind: 'phase', phase: '3' });
+    const a = resolveEvaluationScope(resolveProjectContext(catchUp.repo.dir), { kind: 'phase', phase: '3' });
+    const b = resolveEvaluationScope(resolveProjectContext(intoBase.repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(a.changedFiles, ['src/phase.js']);
     assert.deepEqual(b.changedFiles, a.changedFiles);
   });
@@ -312,7 +433,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
   test('[independence] a plan-subject unit reads a merge the same way', () => {
     const { repo } = divergedRepo();
     repo.git('merge', '--no-ff', 'main', '-m', 'feat(03-01): merge main');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { includeFiles: true });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { includeFiles: true });
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
   });
 
@@ -330,7 +451,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     const merge = repo.git('rev-parse', 'HEAD');
     assert.equal(repo.git('rev-list', '--parents', '-n', '1', merge).split(' ').length, 4);
     summarize(repo, [tasks[0], merge]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.commits[1].files, []);
     assert.deepEqual(scope.changedFiles, ['src/o1.js']);
@@ -345,7 +466,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     repo.git('commit', '-m', 'feat(03-01): second and lockfile');
     const second = repo.git('rev-parse', 'HEAD');
     summarize(repo, [task, second]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.changedFiles, ['src/phase.js', 'src/second.js']);
   });
 
@@ -360,7 +481,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     repo.git('add', 'package-lock.json');
     repo.git('commit', '-m', 'chore: catch up');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
   });
 
@@ -376,7 +497,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     repo.git('commit', '-m', 'chore: catch up with main');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
     const { runner, calls } = gitReporting('2.35.1');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
     assert.ok(!scope.changedFiles.includes('src/base.js'));
@@ -396,7 +517,7 @@ describe('resolveEvaluationScope — merge commits contribute only their own cha
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
     const used = (version) => {
       const { runner, calls } = gitReporting(version);
-      resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+      resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
       return calls.remerge > 0;
     };
     assert.equal(used('2.35.9'), false);
@@ -427,7 +548,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/unlisted.js', 'feat: phase work no SUMMARY lists');
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
     assert.ok(!scope.outsideUnion.includes('src/base.js'));
@@ -437,7 +558,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
   test('[regression] a listed resolved catch-up merge does not put the base delta in outsideUnion', () => {
     const { repo, task } = divergedRepo();
     summarize(repo, [task, resolvedCatchUp(repo)]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.changedFiles, ['src/phase.js', 'src/shared.js']);
     assert.deepEqual(scope.outsideUnion, []);
@@ -448,7 +569,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'main');
     repo.git('merge', '--no-ff', 'phase', '-m', 'chore: land phase');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.outsideUnion, ['src/base.js']);
   });
@@ -458,7 +579,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'main');
     repo.git('merge', '--no-ff', 'phase', '-m', 'chore: land phase');
     summarize(repo, [repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'merge-only-task-commits');
     assert.equal(scope.source, 'phase-range');
@@ -468,7 +589,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
   test('[boundary] a SUMMARY listing only a conflict-resolving merge degrades, not resolved to the resolution alone', () => {
     const { repo } = divergedRepo();
     summarize(repo, [resolvedCatchUp(repo)]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'merge-only-task-commits');
     assert.ok(scope.files.includes('src/phase.js'));
@@ -479,7 +600,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'main');
     repo.git('merge', '--no-ff', 'phase', '-m', 'chore: land phase');
     summarize(repo, [repo.git('rev-parse', 'HEAD')]);
-    const result = evaluateEvaluationScope({ projectDir: repo.dir, args: ['--phase', '3'] });
+    const result = evaluateEvaluationScope({ ctx: resolveProjectContext(repo.dir), args: ['--phase', '3'] });
     assert.equal(result.outcome, 'advisory');
     assert.equal(result.payload.reason, 'merge-only-task-commits');
     assert.equal(result.payload.status, 'degraded');
@@ -490,7 +611,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     const lock = commit(repo, 'package-lock.json', 'feat(03-01): lockfile', '{"a":1}\n');
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
     summarize(repo, [lock, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'empty-after-exclusions');
   });
@@ -500,7 +621,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     const lock = commit(repo, 'package-lock.json', 'feat(03-01): lockfile', '{"a":1}\n');
     const merge = resolvedCatchUp(repo);
     summarize(repo, [lock, merge]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.source, 'task-commits');
     assert.deepEqual(scope.changedFiles, ['src/shared.js']);
@@ -514,7 +635,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/phase-two.js', 'feat(03-01): second phase commit');
     repo.git('merge', '--no-ff', 'sub', '-m', 'chore: merge sub-branch');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/sub.js'));
     assert.ok(scope.outsideUnion.includes('src/phase-two.js'));
@@ -529,7 +650,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/phase-two.js', 'feat(03-01): second phase commit');
     repo.git('merge', '--no-ff', 'sub', '-m', 'chore: merge sub-branch');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/sub.js'), 'the fork point is phase work, so the side is phase work');
     assert.ok(scope.outsideUnion.includes('src/unlisted.js'));
@@ -543,7 +664,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'phase');
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: second catch up');
     summarize(repo, [task, first, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(!scope.outsideUnion.includes('src/base.js'), 'the first catch-up forks at the phase start');
     // The second catch-up forks at the first catch-up\'s main commit, after the phase start: the
@@ -559,7 +680,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'phase');
     repo.git('merge', '--no-ff', '--allow-unrelated-histories', 'unrelated', '-m', 'chore: merge unrelated');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/orphan.js'));
   });
@@ -573,7 +694,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     repo.git('checkout', 'phase');
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/base.js'));
   });
@@ -585,7 +706,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     const runner = (args, opts) => (args[0] === 'merge-base' && args[1] !== '--is-ancestor'
       ? { exitCode: null, stdout: '', stderr: '', signal: 'SIGTERM', error: null, timedOut: true }
       : realExecGit(args, opts));
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/base.js'));
   });
@@ -603,7 +724,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/many.js', 'feat: unlisted phase edit of many', body.replace('a\n', 'phase-head\n'));
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: second catch up');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/many.js'));
   });
@@ -618,7 +739,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/shared.js', 'feat: unlisted edit of shared after the catch-up', 'phase-edit\n');
     const later = commit(repo, 'src/phase2.js', 'feat(03-01): phase work 2');
     summarize(repo, [task, catchUp, later]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/shared.js'), 'the unlisted post-merge edit is named');
     assert.ok(!scope.outsideUnion.includes('src/base.js'), 'a base file no phase commit touched is still subtracted');
@@ -631,7 +752,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/unlisted.js', 'feat: unlisted phase edit of a non-base file');
     const later = commit(repo, 'src/phase2.js', 'feat(03-01): phase work 2');
     summarize(repo, [task, catchUp, later]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(!scope.outsideUnion.includes('src/base.js'), 'the base delta is still subtracted');
     assert.ok(scope.outsideUnion.includes('src/unlisted.js'), 'the unlisted phase edit is named');
@@ -646,7 +767,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     commit(repo, 'src/base.js', 'feat: base work');
     repo.git('checkout', 'phase');
     repo.git('merge', '--no-ff', 'main', '-m', 'feat(03-01): merge main');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { includeFiles: true });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { includeFiles: true });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.commits.length, 1);
     assert.deepEqual(scope.changedFiles, []);
@@ -658,7 +779,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     write(repo.dir, 'package-lock.json', '{}\n');
     repo.git('add', 'package-lock.json');
     repo.git('commit', '-m', 'feat(03-01): lockfile only');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { includeFiles: true });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { includeFiles: true });
     assert.equal(scope.reason, 'empty-after-exclusions');
   });
 
@@ -669,7 +790,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
     const runner = (args, opts) => (args.includes('--remerge-diff')
       ? { exitCode: 128, stdout: '', stderr: 'fatal: bad object', signal: null, error: null, timedOut: false }
       : realExecGit(args, opts));
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
     assert.equal(scope.status, 'unresolvable');
     assert.equal(scope.reason, 'git-failed:show');
   });
@@ -683,7 +804,7 @@ describe('resolveEvaluationScope — outsideUnion and merge-only scopes (#5751)'
       if (args[0] === 'rev-list' && args.includes('--parents')) parentLookups += 1;
       return realExecGit(args, opts);
     };
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.changedFiles, ['src/phase.js']);
     assert.equal(parentLookups, 0);
@@ -718,7 +839,7 @@ describe('resolveEvaluationScope — phase-side merges and per-merge failure iso
     repo.git('checkout', 'phase');
     repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
     summarize(repo, [task, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/G.js'), 'the unlisted merge edited G on the phase side');
     assert.ok(!scope.outsideUnion.includes('src/base.js'), 'a base-only file is still subtracted');
@@ -734,11 +855,12 @@ describe('resolveEvaluationScope — phase-side merges and per-merge failure iso
 
   test('[independence] with no failure injected the catch-up delta is subtracted', () => {
     const repo = catchUpRepo();
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.ok(!scope.outsideUnion.includes('src/base.js'));
   });
 
-  const isRevListNeg = (args) => args[0] === 'rev-list' && args.length === 3 && args[2].startsWith('^');
+  // `rev-list <p2> ^<base> --`: the revision list ends with the `--` terminator (#6179).
+  const isRevListNeg = (args) => args[0] === 'rev-list' && args.length === 4 && args[2].startsWith('^') && args[3] === '--';
   const failing = [
     ['the second-side rev-list', () => { let n = 0; return (args) => isRevListNeg(args) && (n += 1) === 1; }],
     ['the second-parent ancestry rev-list', () => { let n = 0; return (args) => isRevListNeg(args) && (n += 1) === 2; }],
@@ -755,7 +877,7 @@ describe('resolveEvaluationScope — phase-side merges and per-merge failure iso
         if (matches(args)) { hit += 1; return FAILED_GIT; }
         return realExecGit(args, opts);
       };
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
       assert.ok(hit > 0, 'the injected call was reached');
       assert.equal(scope.status, 'resolved');
       assert.ok(scope.outsideUnion.includes('src/base.js'));
@@ -775,7 +897,7 @@ describe('resolveEvaluationScope — phase-side merges and per-merge failure iso
       if (args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[3] === mainTip) against += 1;
       return realExecGit(args, opts);
     };
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: runner });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: runner });
     assert.equal(scope.status, 'resolved');
     assert.ok(!scope.outsideUnion.includes('src/base.js'));
     assert.equal(against, 0);
@@ -789,7 +911,7 @@ describe('resolveEvaluationScope — phase-side merges and per-merge failure iso
     commit(repo, 'src/phase-two.js', 'feat(03-01): second phase commit');
     repo.git('merge', '--no-ff', 'sub', '-m', 'chore: merge sub');
     summarize(repo, [task, subTask, repo.git('rev-parse', 'HEAD')]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'resolved');
     assert.ok(scope.outsideUnion.includes('src/phase-two.js'));
   });
@@ -872,7 +994,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     commit(repo, 'src/a.js', 'feat(03-01): a');
     commit(repo, 'tests/a.test.js', 'test(3-1): red');
     commit(repo, 'src/c.js', 'fix(03-01)!: breaking');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.source, 'plan-subjects');
     assert.deepEqual(scope.commits.map((c) => c.subject).sort(), ['feat(03-01): a', 'fix(03-01)!: breaking', 'test(3-1): red']);
@@ -884,7 +1006,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     commit(repo, 'src/b.js', 'feat(03-010): not this plan');
     commit(repo, 'src/c.js', 'feat(03-02): not this plan');
     commit(repo, 'src/d.js', 'chore: body mention\n\nfeat(03-01): quoted in a body line');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' });
     assert.deepEqual(scope.commits.map((c) => c.subject), ['feat(03-01): a']);
   });
 
@@ -911,10 +1033,10 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     assert.notEqual(planSubjectPattern(`PRJ-${'x'.repeat(195)}`, 'PRJ'), null, '199 chars is accepted');
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(abc-1): unrelated');
-    const literal = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '.*-1' });
+    const literal = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '.*-1' });
     assert.equal(literal.status, 'resolved');
     assert.deepEqual(literal.commits, [], '`.*-1` must not match feat(abc-1)');
-    assert.equal(resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '' }).reason, 'invalid-plan-id');
+    assert.equal(resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '' }).reason, 'invalid-plan-id');
   });
 
   test('[regression] a project-coded plan id resolves the plan\'s own commits (#5271)', () => {
@@ -929,7 +1051,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     commit(repo, 'src/b.js', 'fix(01-01)!: breaking');
     commit(repo, 'src/c.js', 'feat(01-02): another plan');
     commit(repo, 'src/d.js', 'feat(01-010): not this plan');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: 'PRJ-01-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: 'PRJ-01-01' });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.source, 'plan-subjects');
     assert.notEqual(scope.reason, 'no-matching-commits', 'the plan HAS commits, so an empty scope is not the answer');
@@ -938,7 +1060,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
       ['feat(01-01): a', 'fix(01-01)!: breaking'],
       'the coded id resolves the plan\'s commits, and only its own',
     );
-    const bare = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '01-01' });
+    const bare = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '01-01' });
     assert.deepEqual(
       scope.commits.map((c) => c.sha).sort(),
       bare.commits.map((c) => c.sha).sort(),
@@ -993,7 +1115,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     repo.git('commit', '-m', 'docs(config): set project_code');
     commit(repo, 'src/coded.js', 'feat(PRJ-01-01): coded spelling');
     commit(repo, 'src/other.js', 'feat(02-01): another phase');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: 'PRJ-01-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: 'PRJ-01-01' });
     assert.equal(scope.source, 'plan-subjects', 'the ERE reached git and matched, so it is not a syntax error');
     assert.deepEqual(
       scope.commits.map((c) => c.subject),
@@ -1009,7 +1131,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     repo.git('commit', '-m', 'docs(config): set project_code');
     commit(repo, 'src/other.js', 'feat(02-01): another phase');
     for (const planId of ['PRJ-01-09', 'PRJ-1-1', 'PRJ-01-02-03']) {
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId });
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId });
       assert.equal(scope.status, 'resolved', `${planId} resolves`);
       assert.deepEqual(scope.commits, [], `${planId} has no commits of its own`);
     }
@@ -1056,7 +1178,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     };
     const subjectsFor = (repo, planId) => {
       commit(repo, 'src/coded.js', 'feat(01-01): the bare spelling');
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId });
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId });
       assert.equal(scope.status, 'resolved');
       return scope.commits.map((c) => c.subject);
     };
@@ -1131,14 +1253,14 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     repo.git('checkout', '-b', 'side');
     commit(repo, 'tests/red.test.js', 'test(03-01): red on a side branch');
     repo.git('checkout', 'main');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' });
     assert.deepEqual(scope.commits.map((c) => c.subject), ['feat(03-01): green']);
   });
 
   test('[boundary] maxCommits at limit-1, limit and limit+1', () => {
     const repo = makeRepo();
     for (const n of ['a', 'b', 'c']) commit(repo, `src/${n}.js`, `feat(03-01): ${n}`);
-    const count = (maxCommits) => resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { maxCommits }).commits.length;
+    const count = (maxCommits) => resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { maxCommits }).commits.length;
     assert.deepEqual([count(2), count(3), count(4)], [2, 3, 3]);
   });
 
@@ -1146,7 +1268,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(03-01): impl');
     commit(repo, 'tests/a.test.js', 'test(03-01): red');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { pathspecs: ['tests/'] });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { pathspecs: ['tests/'] });
     assert.deepEqual(scope.commits.map((c) => c.subject), ['test(03-01): red']);
   });
 
@@ -1155,8 +1277,8 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     commit(repo, 'src/old.js', 'feat(03-01): before the tag');
     repo.git('tag', 'v1.0.0');
     commit(repo, 'src/new.js', 'feat(03-01): after the tag');
-    const unbounded = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' });
-    const bounded = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { milestoneBound: true });
+    const unbounded = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' });
+    const bounded = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { milestoneBound: true });
     assert.equal(unbounded.commits.length, 2);
     assert.deepEqual(bounded.commits.map((c) => c.subject), ['feat(03-01): after the tag']);
   });
@@ -1166,7 +1288,7 @@ describe('resolveEvaluationScope — plan and quick units', () => {
     commit(repo, 'src/q1.js', 'fix(quick-260101-abc): one');
     commit(repo, 'other/n.js', 'fix: unrelated');
     commit(repo, 'src/q2.js', 'docs(quick-260101-abc): two');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'quick', id: '260101-abc' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'quick', id: '260101-abc' });
     assert.equal(scope.source, 'quick-subjects');
     assert.deepEqual(scope.files, ['src/q1.js', 'src/q2.js']);
   });
@@ -1176,7 +1298,7 @@ describe('resolveEvaluationScope — failure is never an empty scope', () => {
   const fail = (result) => () => result;
 
   test('[negative] git missing is unresolvable, with the reason', () => {
-    const scope = resolveEvaluationScope('/nonexistent', { kind: 'plan', planId: '03-01' },
+    const scope = resolveEvaluationScope(stubProjectContext('/nonexistent'), { kind: 'plan', planId: '03-01' },
       { execGit: fail({ exitCode: 127, stdout: '', stderr: 'git: not found', signal: null, error: null, timedOut: false }) });
     assert.equal(scope.status, 'unresolvable');
     assert.equal(scope.reason, 'git-unavailable');
@@ -1184,7 +1306,7 @@ describe('resolveEvaluationScope — failure is never an empty scope', () => {
   });
 
   test('[negative] a git timeout is unresolvable, not a throw', () => {
-    const scope = resolveEvaluationScope('/nonexistent', { kind: 'plan', planId: '03-01' },
+    const scope = resolveEvaluationScope(stubProjectContext('/nonexistent'), { kind: 'plan', planId: '03-01' },
       { execGit: fail({ exitCode: 1, stdout: '', stderr: '', signal: 'SIGTERM', error: null, timedOut: true }) });
     assert.equal(scope.reason, 'git-timeout');
   });
@@ -1192,7 +1314,7 @@ describe('resolveEvaluationScope — failure is never an empty scope', () => {
   test('[negative] a directory that is not a repository is unresolvable', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-scope-nogit-'));
     dirs.push(dir);
-    const scope = resolveEvaluationScope(dir, { kind: 'plan', planId: '03-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(dir), { kind: 'plan', planId: '03-01' });
     assert.equal(scope.status, 'unresolvable');
     assert.match(scope.reason, /^git-failed:/);
   });
@@ -1200,8 +1322,8 @@ describe('resolveEvaluationScope — failure is never an empty scope', () => {
   test('[hostile] option-shaped or whitespace refs are refused before any git call', () => {
     const calls = [];
     const spy = (args) => { calls.push(args); return { exitCode: 0, stdout: '', stderr: '', signal: null, error: null, timedOut: false }; };
-    assert.equal(resolveEvaluationScope('/x', { kind: 'plan', planId: '03-01' }, { ref: '--output=x', execGit: spy }).reason, 'unsafe-ref');
-    assert.equal(resolveEvaluationScope('/x', { kind: 'plan', planId: '03-01' }, { since: 'a b', execGit: spy }).reason, 'unsafe-since');
+    assert.equal(resolveEvaluationScope(stubProjectContext('/x'), { kind: 'plan', planId: '03-01' }, { ref: '--output=x', execGit: spy }).reason, 'unsafe-ref');
+    assert.equal(resolveEvaluationScope(stubProjectContext('/x'), { kind: 'plan', planId: '03-01' }, { since: 'a b', execGit: spy }).reason, 'unsafe-since');
     assert.deepEqual(calls, []);
     assert.ok(!isSafeRefArgument('-x'));
     assert.ok(isSafeRefArgument('HEAD~2'));
@@ -1210,7 +1332,7 @@ describe('resolveEvaluationScope — failure is never an empty scope', () => {
 
 describe('evaluateEvaluationScope — the check verb', () => {
   test('[negative] argv validation returns a usage failure naming the problem', () => {
-    const messageOf = (args) => evaluateEvaluationScope({ projectDir: '/x', args }).failure.message;
+    const messageOf = (args) => evaluateEvaluationScope({ ctx: stubProjectContext('/x'), args }).failure.message;
     assert.match(messageOf([]), /exactly one of --phase/);
     assert.match(messageOf(['--phase', '3', '--plan', '03-01']), /exactly one of --phase/);
     assert.match(messageOf(['--bogus']), /unknown argument: --bogus/);
@@ -1221,28 +1343,28 @@ describe('evaluateEvaluationScope — the check verb', () => {
     const repo = makeRepo();
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a]);
-    const resolved = evaluateEvaluationScope({ projectDir: repo.dir, args: ['--phase', '3'] });
+    const resolved = evaluateEvaluationScope({ ctx: resolveProjectContext(repo.dir), args: ['--phase', '3'] });
     assert.deepEqual(Object.keys(resolved.payload), [
       'unit', 'status', 'source', 'reason', 'commits', 'changedFiles', 'files',
-      'missingOnDisk', 'outsideUnion', 'unreachable', 'rangeBase',
+      'missingOnDisk', 'outsideUnion', 'unreachable', 'unparsedSummaries', 'rangeBase',
     ]);
     assert.equal(resolved.outcome, 'pass');
     assert.equal(resolved.block, false);
     // "Could not look" (an unresolvable scope) is outcome `unreadable`, never a pass-shaped `skip`; the
     // resolver never blocks, and the payload still carries the reason (#5170).
-    const unresolvable = evaluateEvaluationScope({ projectDir: repo.dir, args: ['--phase', '9'] });
+    const unresolvable = evaluateEvaluationScope({ ctx: resolveProjectContext(repo.dir), args: ['--phase', '9'] });
     assert.equal(unresolvable.outcome, 'unreadable');
     assert.equal(unresolvable.block, false);
     assert.equal(unresolvable.payload.status, 'unresolvable');
     const bare = makeRepo();
     commit(bare, 'src/z.js', 'feat(03-01): z');
-    assert.equal(evaluateEvaluationScope({ projectDir: bare.dir, args: ['--phase', '3'] }).outcome, 'advisory');
+    assert.equal(evaluateEvaluationScope({ ctx: resolveProjectContext(bare.dir), args: ['--phase', '3'] }).outcome, 'advisory');
     // An empty-but-resolved plan scope carries a reason and is advisory, never a clean pass.
-    assert.equal(evaluateEvaluationScope({ projectDir: bare.dir, args: ['--plan', '09-09'] }).outcome, 'advisory');
+    assert.equal(evaluateEvaluationScope({ ctx: resolveProjectContext(bare.dir), args: ['--plan', '09-09'] }).outcome, 'advisory');
   });
 
   test('[boundary] --max-commits accepts 1 and the 1000 ceiling, refuses 0 and 1001', () => {
-    const verdict = (value) => evaluateEvaluationScope({ projectDir: '/x', args: ['--plan', '03-01', '--max-commits', value] });
+    const verdict = (value) => evaluateEvaluationScope({ ctx: stubProjectContext('/x'), args: ['--plan', '03-01', '--max-commits', value] });
     assert.match(verdict('0').failure.message, /--max-commits must be an integer from 1 to 1000/);
     assert.match(verdict('1001').failure.message, /--max-commits must be an integer from 1 to 1000/);
     assert.equal(verdict('1').failure, undefined);
@@ -1276,7 +1398,7 @@ describe('resolveEvaluationScope — limits at limit-1, limit and limit+1', () =
     const c = commit(repo, 'src/c.js', 'feat(03-01): c');
     summarize(repo, [a, b, c]);
     const at = (shaChunk) => {
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { shaChunk });
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { shaChunk });
       return { files: scope.files, outside: scope.outsideUnion, shas: scope.commits.map((x) => x.sha) };
     };
     const expected = { files: ['src/a.js', 'src/b.js', 'src/c.js'], outside: ['other/noise.js'], shas: [a, b, c] };
@@ -1292,7 +1414,7 @@ describe('resolveEvaluationScope — limits at limit-1, limit and limit+1', () =
     const run = (count) => {
       const git = spyGit();
       const specs = Array.from({ length: count }, (_, i) => `src/p${i}/`);
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { pathspecs: specs, commitsOnly: true, execGit: git });
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { pathspecs: specs, commitsOnly: true, execGit: git });
       const log = git.calls.find((args) => args[0] === 'log');
       return { scope, sent: log ? log.length - 1 - log.indexOf('--') : null };
     };
@@ -1309,7 +1431,7 @@ describe('resolveEvaluationScope — limits at limit-1, limit and limit+1', () =
     commit(repo, 'src/a.js', 'feat(03-01): a');
     const asked = (maxCommits) => {
       const git = spyGit();
-      resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, { maxCommits, commitsOnly: true, execGit: git });
+      resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, { maxCommits, commitsOnly: true, execGit: git });
       const log = git.calls.find((args) => args[0] === 'log');
       return Number(log[log.indexOf('-n') + 1]);
     };
@@ -1322,7 +1444,7 @@ describe('resolveEvaluationScope — a hung git is unresolvable on EVERY call pa
     const repo = makeRepo();
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, {
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, {
       execGit: spyGit((args) => (args[0] === 'merge-base' ? TIMED_OUT : undefined)),
     });
     assert.equal(scope.status, 'unresolvable');
@@ -1334,7 +1456,7 @@ describe('resolveEvaluationScope — a hung git is unresolvable on EVERY call pa
     const repo = makeRepo();
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, {
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, {
       execGit: spyGit((args) => (args[0] === 'rev-parse' && args.some((arg) => arg.startsWith(a)) ? TIMED_OUT : undefined)),
     });
     assert.equal(scope.status, 'unresolvable');
@@ -1345,7 +1467,7 @@ describe('resolveEvaluationScope — a hung git is unresolvable on EVERY call pa
   test('[negative] a timeout finding the milestone tag', () => {
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(03-01): a');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, {
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, {
       milestoneBound: true,
       execGit: spyGit((args) => (args[0] === 'describe' ? TIMED_OUT : undefined)),
     });
@@ -1360,7 +1482,7 @@ describe('resolveEvaluationScope — a hung git is unresolvable on EVERY call pa
     repo.git('checkout', 'main');
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a, side]);
-    assert.deepEqual(resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }).unreachable, [side]);
+    assert.deepEqual(resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }).unreachable, [side]);
   });
 
   test('[negative] an ambiguous short id is named unreachable, and does not poison the phase', () => {
@@ -1372,7 +1494,7 @@ describe('resolveEvaluationScope — a hung git is unresolvable on EVERY call pa
       ? { exitCode: 128, stdout: '', stderr: 'fatal: ambiguous argument', signal: null, error: null, timedOut: false }
       : undefined));
     write(repo.dir, `${PHASE_DIR}/03-02-SUMMARY.md`, `## Task Commits\n\n1. **Task 1: x** - \`${ambiguous}\`\n\n## Next\n`);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { execGit: git });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { execGit: git });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.unreachable, [ambiguous]);
     assert.deepEqual(scope.files, ['src/a.js']);
@@ -1384,18 +1506,18 @@ describe('resolveEvaluationScope — what a scope says when it finds little', ()
     const repo = makeRepo();
     commit(repo, 'src/a.js', 'feat(09-09): another plan');
     for (const options of [{}, { commitsOnly: true }]) {
-      const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' }, options);
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }, options);
       assert.equal(scope.status, 'resolved');
       assert.equal(scope.reason, 'no-matching-commits');
       assert.deepEqual(scope.commits, []);
     }
-    assert.equal(resolveEvaluationScope(repo.dir, { kind: 'quick', id: 'nope-123' }).reason, 'no-matching-commits');
+    assert.equal(resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'quick', id: 'nope-123' }).reason, 'no-matching-commits');
   });
 
   test('[negative] commits whose every path is excluded are an empty scope that says so', () => {
     const repo = makeRepo();
     commit(repo, `${PHASE_DIR}/03-01-NOTES.md`, 'docs(03-01): notes only');
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'plan', planId: '03-01' });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' });
     assert.equal(scope.status, 'resolved');
     assert.equal(scope.reason, 'empty-after-exclusions');
     assert.equal(scope.commits.length, 1);
@@ -1406,7 +1528,7 @@ describe('resolveEvaluationScope — what a scope says when it finds little', ()
     const repo = makeRepo();
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');
     summarize(repo, [a]);
-    const scope = resolveEvaluationScope(repo.dir, { kind: 'phase', phase: '3' }, { since: a });
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { since: a });
     assert.equal(scope.status, 'degraded');
     assert.equal(scope.reason, 'no-task-commits-since');
   });
@@ -1422,7 +1544,7 @@ describe('resolveEvaluationScope — what a scope says when it finds little', ()
     write(dir, 'src/root.js', 'root\n');
     git('add', '.');
     git('commit', '-m', 'feat(03-01): everything in the root commit');
-    const scope = resolveEvaluationScope(dir, { kind: 'phase', phase: '3' });
+    const scope = resolveEvaluationScope(resolveProjectContext(dir), { kind: 'phase', phase: '3' });
     assert.equal(scope.status, 'degraded');
     assert.deepEqual(scope.files, ['src/root.js']);
   });
@@ -1471,7 +1593,7 @@ describe('check evaluation-scope — the CLI surface for a coded plan id (#5271)
     assert.equal(payload.status, 'resolved');
     assert.equal(payload.reason, 'no-matching-commits');
     assert.deepEqual(payload.commits, []);
-    assert.equal(evaluateEvaluationScope({ projectDir: repo.dir, args: ['--plan', 'PRJ-01-09'] }).outcome, 'advisory',
+    assert.equal(evaluateEvaluationScope({ ctx: resolveProjectContext(repo.dir), args: ['--plan', 'PRJ-01-09'] }).outcome, 'advisory',
       'the gate outcome for the empty coded scope is advisory, not pass');
   });
 
@@ -1545,5 +1667,253 @@ describe('qualifiedPlanSubjectPattern — one builder for every plan-id spelling
     commit(repo, 'src/a.js', 'feat(wsXb-01-01): another workstream');
     const out = repo.git('log', '--extended-regexp', `--grep=${qualifiedPlanSubjectPattern('0*1-0*1', 'ws.b')}`, '--format=%s');
     assert.deepEqual(out.split('\n').filter(Boolean).sort(), ['feat(01-01): bare spelling', 'feat(ws.b-01-01): qualified spelling']);
+  });
+});
+
+// ─── #6179: a root file named like a commit id must not make the scope unresolvable ───────────────────────────────
+//
+// `git rev-list <sha>` / `git log <sha>` without `--` exit 128 ("both revision and filename") when a root-level file
+// is named exactly like the sha; the resolver then raised ScopeUnreadable and every gate sharing it saw `unresolvable`.
+
+describe('resolveEvaluationScope — sha-named root files (#6179)', () => {
+  /** Root-level untracked files named exactly like each sha (a path a bare revision argument would also match). */
+  function plantShaNamedFiles(repo, shas) {
+    for (const sha of shas) write(repo.dir, sha, 'not a revision\n');
+  }
+
+  /** Three task commits (one non-phase commit between them) listed by a SUMMARY. */
+  function taskCommitRepo() {
+    const repo = makeRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): a');
+    commit(repo, 'other/noise.js', 'fix: noise');
+    const b = commit(repo, 'src/b.js', 'feat(03-01): b');
+    const c = commit(repo, 'src/c.js', 'feat(03-01): c');
+    summarize(repo, [a, b, c]);
+    return { repo, shas: [a, b, c] };
+  }
+
+  /** A phase branch that merged the base into itself, the merge listed in the SUMMARY (the baseSideMergeFiles path). */
+  function catchUpMergeRepo() {
+    const { repo, task } = divergedRepo();
+    repo.git('merge', '--no-ff', 'main', '-m', 'chore: catch up with main');
+    const merge = repo.git('rev-parse', 'HEAD');
+    const parents = [repo.git('rev-parse', `${merge}^1`), repo.git('rev-parse', `${merge}^2`)];
+    summarize(repo, [task, merge]);
+    return { repo, shas: [task, merge, ...parents] };
+  }
+
+  const view = (scope) => ({
+    status: scope.status, reason: scope.reason, source: scope.source, files: scope.files, outsideUnion: scope.outsideUnion, changedFiles: scope.changedFiles,
+  });
+
+  for (const shaChunk of [2, 3, 4]) {
+    test(`[regression] task commits resolve to the control's files with shaChunk ${shaChunk} (limit-1, limit, limit+1 over 3 commits)`, () => {
+      const control = taskCommitRepo();
+      const planted = taskCommitRepo();
+      plantShaNamedFiles(planted.repo, planted.shas);
+      const expected = resolveEvaluationScope(resolveProjectContext(control.repo.dir), { kind: 'phase', phase: '3' }, { shaChunk });
+      assert.equal(expected.status, 'resolved');
+      const scope = resolveEvaluationScope(resolveProjectContext(planted.repo.dir), { kind: 'phase', phase: '3' }, { shaChunk });
+      assert.equal(scope.status, 'resolved', `reason: ${scope.reason}`);
+      assert.equal(scope.source, 'task-commits');
+      assert.deepEqual(view(scope), view(expected));
+      assert.deepEqual(scope.files, ['src/a.js', 'src/b.js', 'src/c.js']);
+    });
+  }
+
+  test('[regression] a listed catch-up merge resolves when root files are named like the merge and both its parents', () => {
+    const control = catchUpMergeRepo();
+    const planted = catchUpMergeRepo();
+    plantShaNamedFiles(planted.repo, planted.shas);
+    const expected = resolveEvaluationScope(resolveProjectContext(control.repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(expected.status, 'resolved');
+    const scope = resolveEvaluationScope(resolveProjectContext(planted.repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(scope.status, 'resolved', `reason: ${scope.reason}`);
+    assert.deepEqual(view(scope), view(expected));
+    assert.ok(!scope.changedFiles.includes('src/base.js'), 'the base delta stays out of the scope');
+  });
+
+  // Any positional operand of a log or rev-list call is a revision (a sha, `^sha`, a range or a ref), so every such
+  // call must end its revisions with `--`. Flags and the value of `-n` are not operands.
+  const walkOf = (args) => args.findIndex((arg) => arg === 'log' || arg === 'rev-list');
+  const operandsOf = (args) => {
+    const operands = [];
+    for (let i = walkOf(args) + 1; i < args.length; i++) {
+      if (args[i] === '--') break;
+      if (args[i] === '-n') { i += 1; continue; }
+      if (!args[i].startsWith('-')) operands.push(args[i]);
+    }
+    return operands;
+  };
+  const passesRevision = (args) => operandsOf(args).length > 0;
+  const isRevisionWalk = (args) => walkOf(args) !== -1;
+
+  for (const [label, build, options] of [
+    ['task commits, chunked', taskCommitRepo, { shaChunk: 2 }],
+    ['task commits, one chunk', taskCommitRepo, {}],
+    ['a listed merge', catchUpMergeRepo, {}],
+  ]) {
+    test(`[parity] ${label}: every log or rev-list call that names a commit id carries --`, () => {
+      const { repo } = build();
+      const git = spyGit();
+      const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' }, { ...options, execGit: git });
+      assert.equal(scope.status, 'resolved', `reason: ${scope.reason}`);
+      const revisionCalls = git.calls.filter((args) => isRevisionWalk(args) && passesRevision(args));
+      assert.ok(revisionCalls.length > 0, 'the scenario reaches calls that pass revisions');
+      if (label === 'a listed merge') {
+        assert.ok(revisionCalls.some((args) => args[0] === 'rev-list' && args.some((arg) => arg.startsWith('^'))), 'the merge scenario reaches the base-side rev-list walk');
+      }
+      for (const args of revisionCalls) assert.ok(args.includes('--'), `unterminated: git ${args.join(' ')}`);
+    });
+  }
+});
+
+// ─── #6215: the task rows gsd-executor writes for TDD tasks are read, or their SUMMARY is named ─────────────────────
+
+describe('extractTaskCommitRefs — TDD task shapes (#6215)', () => {
+  const section = (...rows) => `# Summary\n\n## Task Commits\n\n${rows.join('\n')}\n\n## Next\n`;
+
+  test('[regression] a qualifier between the task number and the colon is read', () => {
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 1 (tracer): b** - `aaaaaaa`')), ['aaaaaaa']);
+    assert.deepEqual(extractTaskCommitRefs(section('- **Task 2 RED:** `bbbbbbb`')), ['bbbbbbb']);
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 3 GREEN: c** - `ccccccc`')), ['ccccccc']);
+  });
+
+  test('[regression] sub-bullets nested under a task row belong to the row', () => {
+    const doc = section(
+      '1. **Task 1: b**',
+      '   - RED `1111111` test(01-02): failing test',
+      '   - GREEN `2222222` feat(01-02): implementation',
+      '2. **Task 2: c** - `3333333`',
+    );
+    assert.deepEqual(extractTaskCommitRefs(doc), ['1111111', '2222222', '3333333']);
+  });
+
+  test('[boundary] a sub-bullet is read only directly under a task row and only when nested deeper than it', () => {
+    // a list item at the row's own depth is a sibling, not a continuation
+    assert.deepEqual(extractTaskCommitRefs(section('- **Task 1: b**', '- RED `1111111`')), []);
+    // a blank line ends the row's continuation
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 1: b**', '', '   - RED `1111111`')), []);
+    // a nested item under a line that is not a task row is prose, not a commit
+    assert.deepEqual(extractTaskCommitRefs(section('Notes', '   - RED `1111111`')), []);
+    // prose on the row itself before the closing bold, and the plan-metadata line, stay unread
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 1: see `9999999`**', '**Plan metadata:** `8888888`')), []);
+  });
+
+  test('[property] any mix of row shapes yields exactly the generated ids, in document order', () => {
+    const sha = fc.stringMatching(/^[0-9a-f]{7,12}$/);
+    const rowShape = fc.record({
+      marker: fc.constantFrom('1. ', '- ', '* ', ''),
+      qualifier: fc.constantFrom('', ' (tracer)', ' RED', ' GREEN'),
+      inline: fc.option(sha, { nil: null }),
+      nested: fc.array(sha, { maxLength: 3 }),
+    });
+    fc.assert(fc.property(fc.array(rowShape, { minLength: 1, maxLength: 5 }), (rows) => {
+      const expected = [];
+      const lines = rows.map((row, i) => {
+        const out = [`${row.marker}**Task ${i + 1}${row.qualifier}: work**${row.inline ? ` - \`${row.inline}\`` : ''}`];
+        if (row.inline) expected.push(row.inline);
+        for (const nested of row.nested) { out.push(`    - RED \`${nested}\` test`); expected.push(nested); }
+        return out.join('\n');
+      });
+      assert.deepEqual(extractTaskCommitRefs(section(...lines)), expected);
+    }), { numRuns: 100 });
+  });
+
+  test('[regression] a wrapped description line between a task row and its sub-bullets keeps the row open', () => {
+    const doc = section('1. **Task 1: b**', '   wrapped description line', '   - RED `1111111`', '   - GREEN `2222222`');
+    assert.deepEqual(extractTaskCommitRefs(doc), ['1111111', '2222222']);
+  });
+
+  test('[boundary] only the first nested level is read; metadata and deeper items are not task commits', () => {
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 1: b**', '   - RED `1111111`', '     - reverted by `deadbee`')), ['1111111']);
+    assert.deepEqual(extractTaskCommitRefs(section('1. **Task 1: b**', '   - RED `1111111`', '   - **Plan metadata:** `8888888`')), ['1111111']);
+  });
+
+  test('[boundary] indentation compares in columns: a tab-indented sub-bullet under a 4-space row is nested', () => {
+    assert.deepEqual(extractTaskCommitRefs(section('  - **Task 1: b**', '\t- RED `1111111`')), ['1111111']);
+    assert.deepEqual(extractTaskCommitRefs(section('\t- **Task 1: b**', '    - RED `1111111`')), []);
+  });
+
+  test('[property] noise between a row and its sub-bullets never adds an id and never hides one', () => {
+    const sha = fc.stringMatching(/^[0-9a-f]{7,12}$/);
+    const noise = fc.constantFrom('   wrapped prose', '   more prose with no id', '     deeper prose');
+    fc.assert(fc.property(fc.array(fc.record({ id: sha, before: fc.array(noise, { maxLength: 2 }) }), { minLength: 1, maxLength: 4 }), (items) => {
+      const lines = ['1. **Task 1: b**'];
+      for (const item of items) lines.push(...item.before, `   - RED \`${item.id}\``);
+      assert.deepEqual(extractTaskCommitRefs(section(...lines)), items.map((item) => item.id));
+    }), { numRuns: 100 });
+  });
+});
+
+describe('resolveEvaluationScope — TDD rows and unparsed SUMMARYs (#6215)', () => {
+  // A file name with a newline cannot exist on Windows (the write below is ENOENT there), so the case is POSIX-only.
+  test('[security] a SUMMARY file name carrying control characters is reported with them replaced, so the printed field stays one line per name', { skip: process.platform === 'win32' && 'a file name with a newline cannot exist on Windows' }, () => {
+    const repo = makeRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): a');
+    summarize(repo, [a], '03-01-SUMMARY.md');
+    commit(repo, `${PHASE_DIR}/03-02\nforged line-SUMMARY.md`, 'docs(03-02): summary', '# Summary\n\n## Task Commits\n\n- **Task 1:** none\n');
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.ok(scope.unparsedSummaries.length > 0);
+    for (const name of scope.unparsedSummaries) assert.doesNotMatch(name, /\p{Cc}/u);
+  });
+
+  test('[boundary] long digit and whitespace runs in a Task Commits section are rows of no id, not a hang or a read', () => {
+    for (const noise of ['**Task 1' + '1'.repeat(50000), ' '.repeat(50000) + 'x']) {
+      assert.deepEqual(extractTaskCommitRefs(`## Task Commits\n\n${noise}\n`), []);
+    }
+  });
+
+  test('[regression] a SUMMARY with one readable row and one unreadable row is named, not partly dropped', () => {
+    const repo = makeRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): a');
+    const b = commit(repo, 'src/b.js', 'feat(03-01): b');
+    commit(repo, `${PHASE_DIR}/03-01-SUMMARY.md`, 'docs(03-01): summary', `# Summary\n\n## Task Commits\n\n1. **Task 1: a** - \`${a}\`\n2. **Task 2 - tracer**\n   - GREEN \`${b}\`\n\n## Next\n`);
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.deepEqual(scope.unparsedSummaries, ['03-01-SUMMARY.md']);
+  });
+
+  /** A phase with plan 01 in the canonical shape and plan 02 written with `body` as its Task Commits section. */
+  function twoPlanPhase(secondSection) {
+    const repo = makeRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): a');
+    const red = commit(repo, 'src/b.test.js', 'test(03-02): red b');
+    const green = commit(repo, 'src/b.js', 'feat(03-02): green b');
+    summarize(repo, [a], '03-01-SUMMARY.md');
+    commit(repo, `${PHASE_DIR}/03-02-SUMMARY.md`, 'docs(03-02): summary', `# Summary\n\n## Task Commits\n\n${secondSection({ red, green })}\n\n## Next\n`);
+    return repo;
+  }
+
+  test('[regression] a TDD plan written with sub-bullets contributes its files and is not reported', () => {
+    const repo = twoPlanPhase(({ red, green }) => `1. **Task 1 (tracer): b**\n   - RED \`${red}\` test\n   - GREEN \`${green}\` feat`);
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(scope.status, 'resolved');
+    assert.equal(scope.source, 'task-commits');
+    assert.deepEqual(scope.files, ['src/a.js', 'src/b.js', 'src/b.test.js']);
+    assert.deepEqual(scope.unparsedSummaries, []);
+  });
+
+  test('[regression] a SUMMARY whose Task Commits section yields no id is named, never silently dropped', () => {
+    const repo = twoPlanPhase(({ red, green }) => `- Task one: \`${red}\` and \`${green}\``);
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.equal(scope.status, 'resolved');
+    assert.deepEqual(scope.files, ['src/a.js']);
+    assert.deepEqual(scope.unparsedSummaries, ['03-02-SUMMARY.md']);
+  });
+
+  test('[boundary] a SUMMARY with no Task Commits section is not reported; canonical rows are not reported', () => {
+    const repo = makeRepo();
+    const a = commit(repo, 'src/a.js', 'feat(03-01): a');
+    summarize(repo, [a], '03-01-SUMMARY.md');
+    commit(repo, `${PHASE_DIR}/03-02-SUMMARY.md`, 'docs(03-02): summary', '# Summary\n\nNo commits for this plan.\n');
+    const scope = resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'phase', phase: '3' });
+    assert.deepEqual(scope.unparsedSummaries, []);
+    assert.deepEqual(scope.files, ['src/a.js']);
+  });
+
+  test('[independence] plan and quick units carry an empty unparsedSummaries', () => {
+    const repo = makeRepo();
+    commit(repo, 'src/a.js', 'feat(03-01): a');
+    assert.deepEqual(resolveEvaluationScope(resolveProjectContext(repo.dir), { kind: 'plan', planId: '03-01' }).unparsedSummaries, []);
   });
 });

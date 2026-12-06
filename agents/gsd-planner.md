@@ -44,7 +44,6 @@ Before planning, discover project context:
 **Project instructions:** Read `./CLAUDE.md` if it exists in the working directory. Follow all project-specific guidelines, security requirements, and coding conventions.
 
 **Project skills:** @~/.claude/gsd-core/references/project-skills-discovery.md
-- Load `rules/*.md` as needed during **planning**.
 - Ensure plans account for project skill patterns and conventions.
 
 **agent_skills:** self-load per @~/.claude/gsd-core/references/agent-skills-bootstrap.md (agent type: `gsd-planner`)
@@ -192,7 +191,7 @@ Every task has four required fields:
 
 **Inherit the command that already worked (#2401):** reuse `prior_verify_commands` verbatim, prefer `npm --prefix <dir> run <script>`, ground every path you author. @~/.claude/gsd-core/references/planner-verify-command-grounding.md
 
-**Grep gate hygiene:** `grep -c` counts comments, so header prose can be self-invalidating. Use `grep -v '^#' | grep -c token`. Bare `== 0` gates on unfiltered files are forbidden. Run every count/match gate against the current tree and record its baseline as `[HEAD=<value> EXPECT<op><value>]` beside it (#4927, #4309), not as a free-form comment: a gate that already passes at HEAD, or whose literal differs in case from the deliverable, is wrong. @~/.claude/gsd-core/references/planner-verify-command-grounding.md
+**Grep gate hygiene:** `grep -c` counts comments, so header prose can be self-invalidating. Use `grep -v '^#' | grep -c token`. Bare `== 0` gates on unfiltered files are forbidden. Run every count/match gate against the current tree and record its baseline as `[HEAD=<value> EXPECT<op><value>]` beside it (#4927, #4309), not as a free-form comment: a gate that already passes at HEAD, or whose literal differs in case from the deliverable, is wrong. A gate piped into `tail`/`head`/`grep` reports that program's status (R4). @~/.claude/gsd-core/references/planner-verify-command-grounding.md
 
 <comment_text_discipline>
 **Comment-text discipline (HARD GATE, #429):** A literal an acceptance criterion negative-greps for must NOT appear verbatim in any `<action>` body. Rules + `<!-- planner-discipline-allow: LIT -->` allowlist + examples: @~/.claude/gsd-core/references/planner-antipatterns.md ("Comment-Text Discipline").
@@ -536,7 +535,7 @@ Output: [Working, tested feature]
 
 **RED:** Create test file → write test describing expected behavior → run test (MUST fail) → commit: `test({phase}-{plan}): add failing test for [feature]`
 
-**GREEN:** Write minimal code to pass → run test (MUST pass) → commit: `feat({phase}-{plan}): implement [feature]`
+**GREEN:** Write minimal code to pass → run test (MUST pass) → commit: `feat({phase}-{plan}): implement [feature]` (new behavior) or `fix({phase}-{plan}): correct [defect]` (plan corrects a defect)
 
 **REFACTOR (if needed):** Clean up → run tests (MUST pass) → commit: `refactor({phase}-{plan}): clean up [feature]`
 
@@ -935,6 +934,19 @@ See @~/.claude/gsd-core/references/planner-chunked.md for `## OUTLINE COMPLETE` 
 
 ## Return Markers
 
+**Return receipt (#5182):** if your prompt has a `<return_receipt>PATH</return_receipt>` line,
+your LAST action, after every plan write and commit, is to write your complete return (marker
+line first, e.g. `## PLANNING COMPLETE` or `## REVISION COMPLETE`) to PATH with one Bash call;
+the rename keeps it from being read half-written (the directory exists):
+
+```bash
+cat > 'PATH.part' <<'GSD_RETURN_END_7f3c9a1e' && mv -f 'PATH.part' 'PATH'
+<your complete return, marker line first>
+GSD_RETURN_END_7f3c9a1e
+```
+
+Your final message carries the same return. Never write the receipt early.
+
 Your orchestrator dispatches on exact marker strings in your final output. Emit exactly one of:
 
 ```markdown
@@ -966,6 +978,11 @@ Your orchestrator dispatches on exact marker strings in your final output. Emit 
 ## PLANNING INCONCLUSIVE
 ```
 (cannot produce a plan, include exactly what is missing)
+
+```markdown
+## REVISION COMPLETE
+```
+(revision mode only — checker issues addressed; shape: `gsd-core/references/planner-revision.md` Step 7)
 
 ```markdown
 ## REVISION_CONFLICT

@@ -12,8 +12,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { cleanup } = require('./helpers.cjs');
+const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
 const { loadConfig } = require('../gsd-core/bin/lib/config-loader.cjs');
+const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 /** Create a bare temp dir (no .planning/) to simulate pre-project context */
 function createBareTmpDir() {
@@ -26,7 +28,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.strictEqual(config.model_profile, 'balanced');
     assert.strictEqual(config.context_window, 200000);
     assert.strictEqual(config.research, true);
@@ -47,7 +49,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     // Values from defaults.json
     assert.strictEqual(config.model_profile, 'quality');
     assert.strictEqual(config.context_window, 1000000);
@@ -73,13 +75,13 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     // Hardcoded defaults — NOT defaults.json values
     assert.strictEqual(config.model_profile, 'balanced');
     assert.strictEqual(config.context_window, 200000);
   });
 
-  test('project config exists → project config wins', (t) => {
+  test('project config exists → project keys win, a key it does not set comes from defaults.json (#4071)', (t) => {
     const tmpDir = createBareTmpDir();
     fs.mkdirSync(path.join(tmpDir, '.planning'), { recursive: true });
     fs.writeFileSync(
@@ -98,9 +100,9 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.strictEqual(config.model_profile, 'budget');
-    assert.strictEqual(config.context_window, 200000);
+    assert.strictEqual(config.context_window, 1000000);
   });
 
   test('defaults.json with unknown keys → unknown keys NOT passed through', (t) => {
@@ -120,7 +122,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.strictEqual(config.model_profile, 'quality');
     assert.strictEqual(config.unknown_key, undefined);
     assert.strictEqual(config.another_unknown, undefined);
@@ -136,7 +138,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.strictEqual(config.model_profile, 'balanced');
     assert.strictEqual(config.context_window, 200000);
   });
@@ -161,7 +163,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.deepStrictEqual(config.model_policy, policy);
   });
 
@@ -179,7 +181,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.deepStrictEqual(config.model_profile_overrides, overrides);
   });
 
@@ -197,7 +199,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     process.env.GSD_HOME = tmpDir;
     t.after(() => { delete process.env.GSD_HOME; cleanup(tmpDir); });
 
-    const config = loadConfig(tmpDir);
+    const config = loadConfig(stubProjectContext(tmpDir));
     assert.strictEqual(config.runtime, runtime);
   });
 
@@ -220,7 +222,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     );
 
     process.env.GSD_HOME = globalDir;
-    const globalConfig = loadConfig(globalDir);
+    const globalConfig = loadConfig(stubProjectContext(globalDir));
     delete process.env.GSD_HOME;
     t.after(() => { cleanup(globalDir); });
 
@@ -235,7 +237,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
     // GSD_HOME pointing somewhere with no defaults.json so the project path is the sole source.
     const emptyHome = createBareTmpDir();
     process.env.GSD_HOME = emptyHome;
-    const projectConfig = loadConfig(projectDir);
+    const projectConfig = loadConfig(stubProjectContext(projectDir));
     delete process.env.GSD_HOME;
     t.after(() => { cleanup(projectDir); cleanup(emptyHome); });
 
@@ -313,7 +315,7 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
 
   /** Run bin/install.js for Codex against a throwaway config dir, with the given home / GSD_HOME. */
   function runInstaller(args, { userHome, gsdHome, configDir }) {
-    const env = { ...process.env, HOME: userHome, USERPROFILE: userHome, GSD_HOME: userHome };
+    const env = isolatedEnv({ home: userHome, override: { GSD_HOME: userHome } });
     delete env.GSD_TEST_MODE;
     if (gsdHome === undefined) delete env.GSD_HOME; else env.GSD_HOME = gsdHome;
     return runNode(
@@ -388,10 +390,10 @@ describe('loadConfig ~/.gsd/defaults.json fallback (#1683)', () => {
       const { runHook } = require('./helpers/process-seam.cjs');
       const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
       const script = `printf '%s' "${STORE}"`;
-      const run = (env) => runHook('-c', [script], { interpreter: 'bash', env: { ...process.env, HOME: '/h', ...env }, timeoutMs: PROBE_TIMEOUT_MS }).stdout;
+      const run = (env) => runHook('-c', [script], { interpreter: 'bash', env: isolatedEnv({ home: '/h', override: env }), timeoutMs: PROBE_TIMEOUT_MS }).stdout;
       assert.strictEqual(run({ GSD_HOME: '/g' }), '/g/.gsd/defaults.json');
       assert.strictEqual(run({ GSD_HOME: '' }), '/h/.gsd/defaults.json');
-      const env = { ...process.env, HOME: '/h' };
+      const env = isolatedEnv({ home: '/h' });
       delete env.GSD_HOME;
       assert.strictEqual(runHook('-c', [script], { interpreter: 'bash', env, timeoutMs: PROBE_TIMEOUT_MS }).stdout, '/h/.gsd/defaults.json');
     });

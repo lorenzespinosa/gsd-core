@@ -1131,6 +1131,7 @@ describe('loadRegistry — #1461 OVL-1: a throwing cross-capability validator sk
 // registry + a warning.
 // ---------------------------------------------------------------------------
 const realGenerator = require('../scripts/gen-capability-registry.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 describe('loadRegistry — #1461 OVL-2: a throwing buildRegistry falls back to first-party, never crashes', () => {
   test('buildRegistry THROWING returns the first-party base + a warning (loop consumers still get a usable registry)', (t) => {
@@ -1397,7 +1398,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { runGsdTools, cleanup } = require('./helpers.cjs');
+const { runGsdToolsAsync, cleanup } = require('./helpers.cjs');
 
 const { resolveCapabilityRuntimeState } = require('../gsd-core/bin/lib/capability-state.cjs');
 const { setCapabilityState } = require('../gsd-core/bin/lib/capability-writer.cjs');
@@ -1517,7 +1518,7 @@ describe('issue #2045 AC2 — capability state reports surfaced:true', () => {
     const cwd = makeCwd();
     process.env.GSD_HOME = home;
     try {
-      const state = resolveCapabilityRuntimeState(cwd, rcd);
+      const state = resolveCapabilityRuntimeState(resolveProjectContext(cwd), rcd);
       const cap = state.capabilities.find((c) => c.id === CAP_ID);
       assert.ok(cap, `AC2: capability state must list "${CAP_ID}" as present`);
       assert.equal(cap.surfaced, true, 'AC2: surfaced must be true');
@@ -1540,7 +1541,7 @@ describe('issue #2045 AC3 — enable/set accepts an installed third-party cap [D
     const cwd = makeCwd();
     process.env.GSD_HOME = home;
     try {
-      const result = setCapabilityState(cwd, rcd, [{ id: CAP_ID, enabled: true }]);
+      const result = setCapabilityState(resolveProjectContext(cwd), rcd, [{ id: CAP_ID, enabled: true }]);
       const unknownErr = (result.errors || []).find((e) => /unknown capability/i.test(String(e)));
       assert.ok(!unknownErr, `AC3: must not error "unknown capability" for installed third-party cap — got errors: ${JSON.stringify(result.errors)}`);
       const cap = (result.capabilities || []).find((c) => c.id === CAP_ID);
@@ -1556,7 +1557,7 @@ describe('issue #2045 AC3 — enable/set accepts an installed third-party cap [D
     const home = tmpDir('issue2045-home-empty-');
     process.env.GSD_HOME = home;
     try {
-      const result = setCapabilityState(cwd, rcd, [{ id: 'nonexistent-cap-2045', enabled: true }]);
+      const result = setCapabilityState(resolveProjectContext(cwd), rcd, [{ id: 'nonexistent-cap-2045', enabled: true }]);
       const unknownErr = (result.errors || []).find((e) => /unknown capability/i.test(String(e)));
       assert.ok(unknownErr, 'AC5: truly-unknown id must still be rejected (writer validates against composed registry, not "accept all")');
     } finally {
@@ -1570,7 +1571,7 @@ describe('issue #2045 AC3 — enable/set accepts an installed third-party cap [D
     const home = tmpDir('issue2045-home-empty-');
     process.env.GSD_HOME = home;
     try {
-      const state = resolveCapabilityRuntimeState(cwd, rcd);
+      const state = resolveCapabilityRuntimeState(resolveProjectContext(cwd), rcd);
       // 'ui' is a first-party skill-owning capability; it must still be present.
       const ui = state.capabilities.find((c) => c.id === 'ui');
       assert.ok(ui, 'AC5: first-party "ui" capability still present');
@@ -1583,7 +1584,7 @@ describe('issue #2045 AC3 — enable/set accepts an installed third-party cap [D
 // ─── AC4 [D3]: capability list reflects surface state (list/state agree) ─────
 
 describe('issue #2045 AC4 — capability list reflects surface state [D3]', () => {
-  test('an installed skills cap: list `surfaced` agrees with `capability state`', () => {
+  test('an installed skills cap: list `surfaced` agrees with `capability state`', async () => {
     const home = tmpDir('issue2045-home-');
     const cwd = makeCwd();
 
@@ -1598,11 +1599,11 @@ describe('issue #2045 AC4 — capability list reflects surface state [D3]', () =
       fs.writeFileSync(path.join(skillDir, 'SKILL.md'), `---\ndescription: ${stem}\n---\n# ${stem}\n`, 'utf8');
     }
 
-    const installRes = runGsdTools(['capability', 'install', src, '--scope', 'global', '--raw'], cwd, scopeEnv(home));
+    const installRes = await runGsdToolsAsync(['capability', 'install', src, '--scope', 'global', '--raw'], cwd, scopeEnv(home));
     assert.equal(installRes.success, true, `install failed: ${installRes.error || installRes.output}`);
 
     // capability list --json must include a `surfaced` field for the overlay row.
-    const listRes = runGsdTools(['capability', 'list', '--json'], cwd, scopeEnv(home));
+    const listRes = await runGsdToolsAsync(['capability', 'list', '--json'], cwd, scopeEnv(home));
     assert.equal(listRes.success, true, `list failed: ${listRes.error || listRes.output}`);
     const listRows = JSON.parse(listRes.output);
     const listRow = listRows.find((r) => r.id === CAP_ID);
@@ -1614,7 +1615,7 @@ describe('issue #2045 AC4 — capability list reflects surface state [D3]', () =
     assert.equal(listRow.surfaced, true, 'AC4: list surfaced === true (skills resolved via registry union)');
 
     // capability state <id> --json must agree.
-    const stateRes = runGsdTools(['capability', 'state', CAP_ID, '--json'], cwd, scopeEnv(home));
+    const stateRes = await runGsdToolsAsync(['capability', 'state', CAP_ID, '--json'], cwd, scopeEnv(home));
     assert.equal(stateRes.success, true, `state failed: ${stateRes.error || stateRes.output}`);
     const stateObj = JSON.parse(stateRes.output);
     const stateCap = (stateObj.capabilities || []).find((c) => c.id === CAP_ID);
