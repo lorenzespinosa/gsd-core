@@ -27,13 +27,14 @@
  */
 
 import path from 'node:path';
+import { capCodeUnits } from './code-unit-cap.cjs';
 
 // ─── Public constants ─────────────────────────────────────────────────────────
 
 /** Default command timeout for `command-exit-zero` (30s). Matches execTool default. */
 const COMMAND_EXIT_ZERO_DEFAULT_TIMEOUT_MS = 30_000;
 
-/** Hard cap on the stderr/stdout tail embedded in the gate `message`. */
+/** Hard cap on the whole gate `message` (prefix + output tail, or prefix + command head on timeout). */
 const COMMAND_MAX_OUTPUT_CHARS = 2000;
 
 /** Hard cap on the declared command length (defense-in-depth against ARGV overflow / abuse). */
@@ -41,9 +42,6 @@ const COMMAND_MAX_LENGTH = 4096;
 
 /** Predicate kinds this evaluator recognises (extensible — add to KIND_TABLE). */
 const EVALUATOR_KINDS = Object.freeze(['command-exit-zero', 'artifact-frontmatter-equals']);
-
-/** Placeholders interpolated into a declared command, in addition to sh's own vars. */
-const INTERPOLATION_VAR_NAMES = Object.freeze(['PHASE_NUMBER', 'PHASE_DIR', 'PHASE_REQ_IDS']);
 
 // ─── Types (internal; runtime API is the `export =` block) ────────────────────
 
@@ -64,7 +62,7 @@ interface BoundedShellResult {
 }
 
 interface PredicateDeps {
-  runBoundedShell(opts: { command: string; cwd: string; timeoutMs: number }): BoundedShellResult;
+  runBoundedShell(opts: { command: string; cwd: string; timeoutMs: number; env: Record<string, string> }): BoundedShellResult;
   /** All distinct matches for the artifact, in any order; `[]` when absent. Entries must be realpaths: the evaluator dedupes by string, so a symlink to one file counts once only if both names resolve to the same path. */
   findPhaseArtifact(phaseDir: string, artifactSuffix: string): string[];
   readFrontmatter(filePath: string): Record<string, unknown>;
@@ -78,21 +76,32 @@ interface PredicateResult {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const INTERPOLATION_RE = /\$\{(PHASE_NUMBER|PHASE_DIR|PHASE_REQ_IDS)\}/g;
+/** Retired GSD spellings collide with shell expansion and must never reach the shell. */
+const LEGACY_CONTEXT_PLACEHOLDER_RE = /\$(?:\{[#!]?)?PHASE_(NUMBER|DIR|REQ_IDS)\b/;
 
-/** Replace the three known ${PHASE_*} placeholders with context values (undefined => ''). */
-function interpolate(command: string, ctx: PredicateContext): string {
-  return command.replace(INTERPOLATION_RE, (_whole, name: string): string => {
-    if (name === 'PHASE_NUMBER') return ctx.phaseNumber ?? '';
-    if (name === 'PHASE_DIR') return ctx.phaseDir ?? '';
-    if (name === 'PHASE_REQ_IDS') return ctx.phaseReqIds ?? '';
-    return '';
-  });
+/** Refusal of a retired spelling: names the variable it found and the one to use instead. */
+class LegacyContextPlaceholderError extends Error {
+  readonly retired: string;
+  readonly replacement: string;
+  constructor(suffix: string) {
+    super(`command-exit-zero predicate no longer accepts $PHASE_${suffix} (including braced and parameter-expansion forms); use "$GSD_GATE_PHASE_${suffix}" (phase context is passed as environment data)`);
+    this.name = 'LegacyContextPlaceholderError';
+    this.retired = `PHASE_${suffix}`;
+    this.replacement = `GSD_GATE_PHASE_${suffix}`;
+  }
 }
 
-/** Cap a string at COMMAND_MAX_OUTPUT_CHARS so gate messages stay context-bounded. */
-function trimToMax(s: string): string {
-  return s.length > COMMAND_MAX_OUTPUT_CHARS ? s.slice(0, COMMAND_MAX_OUTPUT_CHARS) : s;
+/**
+ * `prefix` + `text` capped at COMMAND_MAX_OUTPUT_CHARS in total, keeping the TAIL (errors land last;
+ * ADR-2008) or the HEAD (a command's program name). `capCodeUnits` owns the surrogate-safe cut: the
+ * cap counts UTF-16 units, so a plain cut can orphan half a surrogate pair (U+FFFD in JSON).
+ * A prefix that alone fills the cap leaves no room for text: the prefix is cut to the cap.
+ */
+function prefixedCap(prefix: string, text: string, keep: 'head' | 'tail'): string {
+  const budget = COMMAND_MAX_OUTPUT_CHARS - prefix.length;
+  // Guard for a malformed `exitCode` (a long non-numeric string); a real prefix is under 45 characters.
+  if (budget <= 0) return capCodeUnits(prefix, COMMAND_MAX_OUTPUT_CHARS, 'head');
+  return prefix + capCodeUnits(text, budget, keep);
 }
 
 function isNonEmptyString(v: unknown): v is string {
@@ -123,13 +132,29 @@ function evaluateCommandExitZero(
     timeoutMs = Math.floor(rawTimeout * 1000);
   }
 
-  const interpolated = interpolate(command, ctx);
-  const res = deps.runBoundedShell({ command: interpolated, cwd: ctx.cwd, timeoutMs });
+  const legacyPlaceholder = LEGACY_CONTEXT_PLACEHOLDER_RE.exec(command);
+  if (legacyPlaceholder) {
+    throw new LegacyContextPlaceholderError(legacyPlaceholder[1]);
+  }
+
+  // Only the capability-authored command is shell code. Context reaches the child
+  // as environment data; even shell metacharacters in a value cannot rewrite it.
+  const env = {
+    GSD_GATE_PHASE_NUMBER: ctx.phaseNumber ?? '',
+    GSD_GATE_PHASE_DIR: ctx.phaseDir ?? '',
+    GSD_GATE_PHASE_REQ_IDS: ctx.phaseReqIds ?? '',
+  };
+  const res = deps.runBoundedShell({ command, cwd: ctx.cwd, timeoutMs, env });
+  const hasStderr = isNonEmptyString(res.stderr);
 
   if (res.timedOut) {
+    const prefix = `command timed out after ${Math.round(timeoutMs / 1000)}s: `;
     return {
       block: true,
-      message: trimToMax(`command timed out after ${Math.round(timeoutMs / 1000)}s: ${res.stderr || interpolated}`),
+      // The command's head (program name, leading args) identifies it; only stderr is tail-capped.
+      message: hasStderr
+        ? prefixedCap(prefix, res.stderr, 'tail')
+        : prefixedCap(prefix, command, 'head'),
       details: { kind: 'command-exit-zero', timedOut: true, signal: res.signal },
     };
   }
@@ -144,11 +169,10 @@ function evaluateCommandExitZero(
 
   // Non-zero (incl. null exit from a signal kill) => block. Surface code + stderr/stdout tail.
   const code = res.exitCode === null ? '<none>' : String(res.exitCode);
-  const tail = trimToMax(res.stderr || res.stdout || '');
-  const message = tail ? `command exited ${code}: ${tail}` : `command exited ${code}`;
+  const output = hasStderr ? res.stderr : isNonEmptyString(res.stdout) ? res.stdout : '';
   return {
     block: true,
-    message: trimToMax(message),
+    message: output ? prefixedCap(`command exited ${code}: `, output, 'tail') : `command exited ${code}`,
     details: { kind: 'command-exit-zero', exitCode: res.exitCode, signal: res.signal },
   };
 }
@@ -276,12 +300,12 @@ function evaluatePredicate(predicate: unknown, context: unknown, deps: unknown):
 }
 
 export = {
+  LEGACY_CONTEXT_PLACEHOLDER_RE,
+  LegacyContextPlaceholderError,
   evaluatePredicate,
   evaluateCommandExitZero,
-  interpolate,
   COMMAND_EXIT_ZERO_DEFAULT_TIMEOUT_MS,
   COMMAND_MAX_OUTPUT_CHARS,
   COMMAND_MAX_LENGTH,
   EVALUATOR_KINDS,
-  INTERPOLATION_VAR_NAMES,
 };

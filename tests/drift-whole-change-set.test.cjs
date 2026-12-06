@@ -616,6 +616,61 @@ describe('properties — the output seam admits only allowlisted path text (#492
   });
 });
 
+// ─── P3 / P3c: the root-file split is exactly the separator test (#6236) ──────
+
+// Components no specific category can claim (they start with `f`, so they are
+// never `apps`/`packages`/`src`/`supabase`/…), so every generated path stays
+// in the fallback branch where the category is decided by the separator.
+const fallbackComponent = word(2, 6).map((w) => `f${w}`);
+const fallbackPathArb = fc.record({
+  depth: fc.integer({ min: 1, max: 3 }),
+  parts: fc.uniqueArray(fallbackComponent, { minLength: 3, maxLength: 3 }),
+  spelling: fc.constantFrom('posix', 'windows', 'dot-prefixed'),
+}).map((x) => {
+  const parts = x.parts.slice(0, x.depth);
+  if (x.spelling === 'windows') return parts.join('\\');
+  if (x.spelling === 'dot-prefixed') return './' + parts.join('/');
+  return parts.join('/');
+});
+const fallbackFilesArb = fc.uniqueArray(fallbackPathArb, { minLength: 1, maxLength: 5 });
+
+function p3Holds(detector, paths) {
+  const r = detector({
+    addedFiles: paths,
+    modifiedFiles: [],
+    deletedFiles: [],
+    documents: { 'STRUCTURE.md': '# nothing mapped' },
+    threshold: 1,
+  });
+  if (r.skipped) return false;
+  // Every element comes from an added, unmapped, unspecific path, so its
+  // category is new_root_file exactly when the normalized path has no `/`.
+  return r.elements.every((e) => (e.category === 'new_root_file') === !e.path.includes('/'));
+}
+
+describe('properties — an added element is new_root_file iff its path has no separator (#6236)', () => {
+  test('P3: the category of an added fallback element is exactly the separator test', () => {
+    fc.assert(fc.property(fallbackFilesArb, (paths) => p3Holds(detectDrift, paths)));
+  });
+
+  test('P3c: the P3 predicate fails against the pre-#6236 classifier (root files as new_dir)', () => {
+    const preFixClassifier = (input) => {
+      const real = detectDrift(input);
+      return {
+        ...real,
+        elements: real.elements.map((e) =>
+          (e.path.includes('/') ? e : { ...e, category: 'new_dir' })),
+      };
+    };
+    const outcome = fc.check(fc.property(
+      fallbackFilesArb.filter((paths) =>
+        paths.some((p) => !p.replace(/\\/g, '/').includes('/'))),
+      (paths) => p3Holds(preFixClassifier, paths),
+    ));
+    assert.strictEqual(outcome.failed, true, 'the predicate must not pass vacuously');
+  });
+});
+
 // ─── C1-C3, T8: the CLI layer ────────────────────────────────────────────────
 
 describe('verify codebase-drift CLI — whole change set (#5134)', () => {
@@ -1325,7 +1380,7 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
 // config first, then the project root's).
 describe('verify codebase-drift: workflow.drift_threshold / drift_action through the gate-config reader (#5139)', () => {
   const { runNode, assertSeamExit } = require('./helpers/process-seam.cjs');
-  const { TEST_ENV_BASE } = require('./helpers.cjs');
+  const { isolatedEnv } = require('./helpers/isolated-env.cjs');
   const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
   const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
 
@@ -1359,7 +1414,7 @@ describe('verify codebase-drift: workflow.drift_threshold / drift_action through
     const r = runNode([TOOLS, 'verify', 'codebase-drift'], {
       cwd: tmp,
       timeoutMs: PROBE_TIMEOUT_MS,
-      env: { ...process.env, ...TEST_ENV_BASE, HOME: tmp, USERPROFILE: tmp, GSD_HOME: tmp, GSD_WORKSTREAM: workstream ?? '' },
+      env: isolatedEnv({ home: tmp, override: { GSD_HOME: tmp, GSD_WORKSTREAM: workstream ?? '' } }),
     });
     assertSeamExit(assert, r, 0, 'verify codebase-drift failed');
     return { data: JSON.parse(r.stdout), stderr: r.stderr };

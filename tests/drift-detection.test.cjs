@@ -178,6 +178,99 @@ describe('detectDrift — categories', () => {
     assert.strictEqual(lines[dirsAt + 1], '  - newpkg/thing.ts');
   });
 
+  // #6236 review, Minor 1: for a root-level file, "mapped" means exactly two
+  // corpus forms — `name/` at a path-component boundary or a backticked
+  // `name` mention. A bare word mention is NOT one of them, so the file is
+  // still reported; this row pins that documented behavior.
+  test('a root-level file named only as a bare word is still new_root_file (#6236)', () => {
+    const result = detectDrift({
+      addedFiles: ['engine.py'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      documents: { 'STRUCTURE.md': '# Codebase Structure\n\nsee engine.py here\n' },
+    });
+    assert.deepStrictEqual(
+      result.elements,
+      [{ category: 'new_root_file', path: 'engine.py' }],
+    );
+  });
+
+  // #6236 review, Minor 2: a mapped root file must not be drift at all —
+  // this guards the order of the isPathMapped test before the classification.
+  test('a root-level file the corpus maps in either documented form is not drift (#6236)', () => {
+    for (const mention of ['the `engine.py` entry', 'the engine.py/ entry']) {
+      const result = detectDrift({
+        addedFiles: ['engine.py'],
+        modifiedFiles: [],
+        deletedFiles: [],
+        documents: { 'STRUCTURE.md': `# Codebase Structure\n\n${mention}\n` },
+      });
+      assert.deepStrictEqual(
+        result.elements,
+        [],
+        `a mapped root file must not be drift: ${mention}`,
+      );
+    }
+  });
+
+  // #6236 review, Minor 2: the classifier runs on the posixNormalize'd path,
+  // so a Windows spelling of a NESTED file still has a separator after
+  // normalization and must stay new_dir (the claim in the src/drift.cts
+  // comment at the fallback branch).
+  test('a backslash spelling of a nested file stays new_dir (#6236)', () => {
+    const result = detectDrift({
+      addedFiles: ['a\\engine.py'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      documents: { 'STRUCTURE.md': baseStructure },
+    });
+    assert.deepStrictEqual(
+      result.elements,
+      [{ category: 'new_dir', path: 'a/engine.py' }],
+    );
+  });
+
+  // #6236 review, Minor 2: `new_root_file` shares `new_dir`'s priority, so it
+  // loses to a specific category exactly as `new_dir` does. Every specific
+  // category (barrel/migration/route) needs a separator, so no specific
+  // category can ever claim a root path: the nested twin of the same basename
+  // is claimed by `barrel` (new_dir loses), while the root file keeps
+  // `new_root_file`. The shared low slot is pinned by the DRIFT_CATEGORIES
+  // order row in tests/drift-whole-change-set.test.cjs (T10).
+  test('new_root_file loses to a specific category exactly as new_dir does (#6236)', () => {
+    const result = detectDrift({
+      addedFiles: ['packages/ui/src/index.ts', 'index.ts'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      documents: { 'STRUCTURE.md': baseStructure },
+    });
+    assert.deepStrictEqual(
+      result.elements,
+      [
+        { category: 'barrel', path: 'packages/ui/src/index.ts' },
+        { category: 'new_root_file', path: 'index.ts' },
+      ],
+    );
+  });
+
+  // #6236 review, Nit 2: `''` and `..` are degenerate paths, not root files.
+  // Git never emits either and sanitizePaths withholds both from every
+  // egress, so they keep the pre-#6236 `new_dir` classification.
+  test("degenerate paths '' and '..' keep the new_dir classification (#6236)", () => {
+    const result = detectDrift({
+      addedFiles: ['', '..'],
+      modifiedFiles: [],
+      deletedFiles: [],
+      documents: { 'STRUCTURE.md': baseStructure },
+      threshold: 1,
+    });
+    assert.deepStrictEqual(result.elements, [
+      { category: 'new_dir', path: '' },
+      { category: 'new_dir', path: '..' },
+    ]);
+    assert.deepStrictEqual(result.affectedPaths, [], 'neither yields an affected path');
+  });
+
   test('identifies new barrel export', () => {
     const result = detectDrift({
       addedFiles: ['packages/widgets/src/index.ts'],

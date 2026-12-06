@@ -8,7 +8,8 @@
  *   - new_dir      → a newly-added file whose directory prefix does not appear
  *                    in any generated document
  *   - new_root_file → a newly-added file at the repository root (no directory
- *                    separator) named by no generated document (#6236)
+ *                    separator) that no generated document maps via `name/`
+ *                    at a boundary or a backticked `name` mention (#6236)
  *   - barrel       → a newly-added barrel export at
  *                    (packages|apps)/<name>/src/index.(ts|tsx|js|mjs|cjs)
  *   - migration    → a newly-added migration file under one of the recognized
@@ -309,7 +310,13 @@ function detectDrift(input: unknown): DetectDriftResult | SkippedResult {
           // `file` is already posixNormalize'd, so a backslash-separated
           // (Windows) spelling also reduces to the `/`-separator test. A
           // root-level file adds no directory: report it as a new file (#6236).
-          category = file.includes('/') ? 'new_dir' : 'new_root_file';
+          // `''` and `..` are degenerate paths, not root files: git never
+          // emits either (the only real producer) and sanitizePaths withholds
+          // both from every egress, so they keep the pre-#6236 `new_dir`
+          // classification instead of appearing under `New files`.
+          category = file.includes('/') || file === '' || file === '..'
+            ? 'new_dir'
+            : 'new_root_file';
         } else {
           continue; // mapped, known, ordinary file — not drift
         }

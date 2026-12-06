@@ -6,7 +6,7 @@
 - **Parent:** [ADR-857](857-capability-system.md) (Capability system) — resolves its Open question #1
 - **Phase:** ADR-857 rollout phase 3a (design-only)
 - **Subsumed by:** [ADR-1239](1239-gsd-embeddable-orchestration-engine.md) (GSD as an Embeddable Orchestration Engine) — read it first; see the amendment below
-- **Amended by:** [ADR-2782](2782-reviewer-lane-capability-surface.md) (Reviewer Lane capability surface) — adds a `reviewer` role-typed body and a third `role` value (`"reviewer"`) to the declaration format.
+- **Amended by:** [ADR-2782](2782-reviewer-lane-capability-surface.md) (Reviewer Lane capability surface) — adds a `reviewer` role-typed body and a third `role` value (`"reviewer"`) to the declaration format. · [ADR-6178](6178-quick-hook-execution-contexts.md) (Execution contexts, Proposed) — adds the optional `executionContexts` field to hook entries and a generated quick-host contract beside the Loop Host Contract, and gives the runtime/mode-context paragraph (#1022) an exception: for annotated hooks the host applies the execution context before dispatch, instead of the skill self-gating.
 
 ## Amendment (2026-07-16): subsumed by ADR-1239 (EoS); status is stale
 
@@ -381,4 +381,32 @@ reviewer prompt rendered no hooks.
 point (`execute:pre`, `execute:wave:pre`) is rendered there but its `into` target is read only at
 `execute:post`, so it is not delivered to the reviewer; the reference states this.
 Restricting `into` to a subset of points is a separate contract change and is not made here.
+
+## Amendment (2026-11-18): the verifier gets a landing site at `execute:post`
+
+Issue [#5984](https://github.com/open-gsd/gsd-core/issues/5984).
+
+`verifier` has been an admitted `contribution.into` role at every execute point since the host contract was
+generated, but nothing delivered a verifier contribution to `gsd-verifier`: the agent is spawned once, by the
+`verifier_dispatch` step of `execute-phase/steps/verify-phase-goal.md`, and its prompt rendered no contributions. The
+contribution installed, was enabled and appeared in `loop render-hooks` output, then was dropped silently —
+including the first-party mempalace contribution. This is the same shape #4790 fixed for `code-reviewer`.
+
+### Decision
+
+- **The role stays; it gets a landing site** (the #4790 precedent: an admitted-but-undeliverable role is given a
+  landing site, not removed). `verifier_dispatch` renders `execute:post`, takes the active `contribution` hooks
+  with `into: verifier`, and appends them once to the `gsd-verifier` prompt after `${VERIFIER_SKILLS}`, inside a
+  `<capability_verifier_rules>` block. The per-project `agent_skills.gsd-verifier` channel is unchanged and never
+  replaced. Verifier contributions are not injected into any other agent, and code-reviewer contributions at the
+  same point are not injected into the verifier.
+- **Delivery is advisory.** A failure to render the point or parse the envelope leaves the prompt without the
+  fragments and never blocks verification. A literal closing tag inside a fragment is escaped.
+- **Delivery points are stated, not silent.** A verifier contribution is delivered at `execute:post` only
+  (`execute:wave:post` has no verifier; the agent is spawned once, after the phase). Declared at another execute
+  point it installs and renders but is not delivered; `gsd-core/references/loop-hook-dispatch.md` records this
+  as installed-but-not-delivered, as it does for `code-reviewer`. Refusing it at install would need `into`
+  validated per point, a separate contract change not made here. The `verify` step stays orchestrator-only.
+- **The first-party mempalace contribution moves to a delivered point.** `capture-problems` was declared at
+  `execute:wave:post`, where no verifier runs; it now sits at `execute:post` and its wording speaks of the phase.
 
