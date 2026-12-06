@@ -20,9 +20,9 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { tokenize, skipToSubcommand } = require('./lib/git-cmd.js');
+const { tokenize, skipToSubcommand, splitShellStatements } = require('./lib/git-cmd.js');
 const { HOOK_ON_CRASH, allow, deny, crash } = require('./lib/hook-exit.js');
-const { readConfigFileBounded } = require('./lib/config-read.js');
+const { readConfigFileBounded, projectConfigPath } = require('./lib/config-read.js');
 const { reportIfUndetermined, gitEnv, BLOCKING_GUARD_PROBE_TIMEOUT_MS } = require('./lib/git-probe.js');
 
 // This guard is almost entirely advisory (fail open — a broken advisory must
@@ -35,49 +35,72 @@ const { reportIfUndetermined, gitEnv, BLOCKING_GUARD_PROBE_TIMEOUT_MS } = requir
 // explicitly rather than inheriting a default (#3911).
 const ON_CRASH = HOOK_ON_CRASH.ALLOW;
 
-// #6242: split a command string into shell statements at UNQUOTED `;`, `&&`,
-// `||` and `|`, before tokenizing. tokenize() is whitespace- and quote-aware
-// but does not emit those operators as separate tokens when they touch a
-// neighbouring word — `echo hi; git …` tokenizes `hi;` as one word — so a
-// token-level segment split alone never fired for glued operators and the
-// whole line stayed one segment anchored on the first word (`echo`): the
+// #6242: statements come from the shared `splitShellStatements` — exported
+// from src/token-scanner.cts beside `tokenizeShellLike` and re-exported by
+// this hook's tokenizer delegate, git-cmd.js — so the guard consumes ONE
+// quote-aware scanner instead of carrying a hand-written twin whose quote
+// rules could silently drift from the tokenizer's (review Major 2; the
+// quote-grammar parity is property-tested in tests/token-scanner.test.cjs).
+// The split runs BEFORE tokenizing because tokenize() is whitespace- and
+// quote-aware but does not emit shell operators as separate tokens when they
+// touch a neighbouring word — `echo hi; git …` tokenizes `hi;` as one word —
+// so a token-level segment split alone never fired for glued operators and
+// the whole line stayed one segment anchored on the first word (`echo`): the
 // `git add -f` in the second statement was never examined, and the hook
-// allowed a command it was written to block. Quote handling mirrors
-// tokenize()'s exactly (single/double quotes span to the closing quote, no
-// escape handling), so an operator inside quotes stays part of its word —
-// `echo "a;b"; git …` splits only after the CLOSING quote, and a quoted
-// standalone `';'` still reaches the token-level split below with its
-// pre-existing (conservative) reading. `||`/`&&` are matched before the
-// single `|`. Empty statements (leading/trailing/doubled operators) are
-// skipped by the caller's length guard.
-function splitStatements(cmd) {
-  const statements = [];
-  let current = '';
-  let i = 0;
-  const len = cmd.length;
-  while (i < len) {
-    const ch = cmd[i];
-    if (ch === "'" || ch === '"') {
-      current += ch;
-      i++;
-      while (i < len && cmd[i] !== ch) current += cmd[i++];
-      if (i < len) current += cmd[i++];
-      continue;
-    }
-    if (ch === ';' || (ch === '&' && cmd[i + 1] === '&') || ch === '|') {
-      statements.push(current);
-      current = '';
-      // Consume `&&`/`||` as one operator; `|` alone is its own.
-      i += ch === '&' || (ch === '|' && cmd[i + 1] === '|') ? 2 : 1;
-      continue;
-    }
-    current += ch;
-    i++;
-  }
-  statements.push(current);
-  return statements;
-}
+// allowed a command it was written to block.
 
+// Separator coverage (review Major 1): every UNQUOTED statement separator —
+// `;`, `&&`, `||`, `|`, `|&`, a single `&`, `\n`, `\r` — and runs of them
+// (`&&&`, `;;`, `\r\n`) collapsed to one boundary. A multi-line Bash tool
+// command, a backgrounded `&` sibling and the `|&` stderr-pipe are all
+// examined now, glued or spaced. Collapsing runs is conservative: bash
+// rejects `&&&`/`;;` as syntax errors and reads a bare CR as word text, so
+// splitting there can only examine MORE statements, never fewer.
+
+// Backslashes (review Minor 3): outside quotes, `\x` makes x literal — both
+// stay in the statement and x can neither open a quote nor separate, so
+// `echo a\;git add -f x` is ONE statement (in bash `a\;git` is one word and
+// no git runs — the pre-fix split wrongly blocked it), while `echo \";git
+// add -f x; echo \"` splits after each escaped quote exactly like bash,
+// which runs the middle statement (the pre-fix phantom quote swallowed it
+// and allowed it). Inside quotes nothing is escaped — mirroring
+// tokenizeShellLike's documented no-escape behavior — so `\"` inside double
+// quotes closes the quote on BOTH surfaces (recorded divergence from bash,
+// which extends the string). An UNTERMINATED quote keeps the remainder of
+// the command in one statement (Postel-reading of untrusted input: one
+// over-long statement, never a phantom split).
+
+// RECORDED GAPS — deliberate, pre-existing, pinned by rows in
+// tests/workflow-guard.test.cjs (review Minor 1/2, Nits 1-2). This is a
+// statement examiner, not a shell parser:
+//   - Grouping/substitution/keyword forms hide the statement when the
+//     bracket or keyword LEADS: `(git add -f x)`, `{ git add -f x; }`,
+//     `echo $(git add -f x)`, ``echo `git add -f x` ``, `! git add -f x`,
+//     `if …; then git add -f x; fi`, `for …; do git add -f x; done` stay
+//     allowed — the leading token keeps the bracket/keyword, so the
+//     classifier never sees `git`. Where the bracket is NOT the first token
+//     the split already examines the inner statement and blocks
+//     (`(echo hi;git add -f x)`).
+
+//   - One-word wrapper prefixes (`time`, `command`, `\git`, `env`) and
+//     indirections (`bash -c`, `eval`, `xargs`, `sudo`/`nohup`/`exec`)
+//     stay allowed: the first word is another command. Teaching
+//     skipToSubcommand the wrapper vocabulary is deliberately out of scope
+//     here — recorded decision, not an oversight.
+//   - A heredoc BODY containing `; git add -f` is blocked: the body is
+//     data, not a command, but the split cannot see the heredoc context.
+//     Conservative over-block (the spaced form was already blocked before
+//     #6242); accepted.
+//   - `cd <dir> && git add -f x` is not cwd-tracked: only `-C` is resolved
+//     per statement, so the branch is probed at the payload cwd, not the
+//     directory cd'd into (pre-existing; a `cd` tracker would need shell
+//     state this examiner does not model).
+
+// The token-level split below is kept as a second layer — it still covers a
+// quoted standalone operator (`echo ';' git …` tokenizes the quoted `;` to
+// a bare token) exactly as before the string-level split existed. Empty
+// statements (leading/trailing/doubled separators) yield no tokens and are
+// skipped by the segment loop's length guard.
 function forceGitAddCwds(command, defaultCwd) {
   const separators = new Set(['&&', '||', ';', '|']);
   const cwdList = [];
@@ -88,14 +111,9 @@ function forceGitAddCwds(command, defaultCwd) {
   // through to a silent exit 0, a no-crash bypass the fail-closed catch is
   // structurally blind to (it only fires on throws). Sharing the classifier
   // makes the block's flag knowledge exactly the classifier's.
-  //
-  // #6242: statements come from splitStatements (the string-level split at
-  // unquoted shell operators), and the token-level split below is kept as a
-  // second layer — it still covers a quoted standalone operator (`echo ';'
-  // git …` tokenizes the quoted `;` to a bare token) exactly as before the
-  // string-level split existed.
   const segments = [];
-  for (const statement of splitStatements(command || '')) {
+  const { statements } = splitShellStatements(command || '');
+  for (const statement of statements) {
     const tokens = tokenize(statement);
     let start = 0;
     for (let i = 0; i <= tokens.length; i++) {
@@ -228,7 +246,7 @@ function failClosedBlockContext(rawInput) {
 }
 
 function workflowGuardEnabled(cwd) {
-  const configPath = path.join(cwd, '.planning', 'config.json');
+  const configPath = projectConfigPath(cwd);
   if (!fs.existsSync(configPath)) return false;
   try {
     const config = JSON.parse(readConfigFileBounded(configPath, { required: true }));

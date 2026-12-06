@@ -20,6 +20,7 @@ const { collectSections, tokenizeHeadings } = require('../gsd-core/bin/lib/markd
 const fc = require('./helpers/fast-check-setup.cjs');
 const { gitOrThrow, throwIfFailed } = require('./helpers/git-fixture.cjs');
 const { runNode } = require('./helpers/process-seam.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 describe('history-digest command', () => {
   let tmpDir;
@@ -1955,6 +1956,17 @@ describe('commit command', () => {
     const output = JSON.parse(result.output);
     assert.strictEqual(output.committed, false);
     assert.strictEqual(output.reason, 'skipped_commit_docs_false');
+  });
+
+  test('#5096: an explicit flat commit_docs true commits under planning null', () => {
+    fs.writeFileSync(path.join(tmpDir, '.planning', 'config.json'), JSON.stringify({ planning: null, commit_docs: true }));
+    fs.writeFileSync(path.join(tmpDir, '.planning', 'flat-setting.md'), '# Explicit flat setting\n');
+    const result = runGsdTools(['commit', 'test(#5096): preserve explicit flat commit setting', '--files', '.planning/flat-setting.md'], tmpDir);
+    assert.equal(result.success, true, result.error);
+    const output = JSON.parse(result.output);
+    assert.equal(output.committed, true);
+    assert.equal(output.reason, 'committed');
+    assert.equal(gitOrThrow(['show', 'HEAD:.planning/flat-setting.md'], { cwd: tmpDir }), '# Explicit flat setting\n');
   });
 
   test('skips when .planning is gitignored', () => {
@@ -5104,7 +5116,7 @@ describe('#3533 effort sync: inherit means the key must not exist', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.synced, 0, `absent key + inherit is IN SYNC, not drift: ${JSON.stringify(result.changes)}`);
@@ -5128,7 +5140,7 @@ describe('#3533 effort sync: inherit means the key must not exist', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.synced, 1);
@@ -5162,7 +5174,7 @@ describe('#3533 effort sync: inherit means the key must not exist', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.synced, 1, `expected one strip: ${JSON.stringify(result.changes)}`);
@@ -5186,7 +5198,7 @@ describe('feat-488: effort sync command', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: true, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: true, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.dry_run, true);
@@ -5210,7 +5222,7 @@ describe('feat-488: effort sync command', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.dry_run, false);
@@ -5233,7 +5245,7 @@ describe('feat-488: effort sync command', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.synced, 0, 'nothing to sync when already matching');
@@ -5254,7 +5266,7 @@ describe('feat-488: effort sync command', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: false, configDir: tmpDir, runtime: 'claude' })
     );
 
     assert.equal(result.synced, 1, 'should inject effort into agent missing the key');
@@ -5270,7 +5282,7 @@ describe('feat-488: effort sync command', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun: true, runtime: 'gemini' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun: true, runtime: 'gemini' })
     );
 
     assert.ok(result.reason, 'should include a reason message for unsupported runtime');
@@ -5337,7 +5349,7 @@ describe('#3243 (ADR-2313 D7): Codex .toml effort sync', () => {
   function syncCodex(tmpDir, dryRun) {
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     return captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { dryRun, configDir: tmpDir, runtime: 'codex' })
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { dryRun, configDir: tmpDir, runtime: 'codex' })
     );
   }
 
@@ -5469,7 +5481,7 @@ describe('#3243 (ADR-2313 D7): Codex .toml effort sync', () => {
 
     const { cmdEffortSync } = require('../gsd-core/bin/lib/commands.cjs');
     const result = captureOutput(() =>
-      cmdEffortSync(tmpDir, false, { configDir: tmpDir, runtime: 'codex' }) // no dryRun key — must default true
+      cmdEffortSync(resolveProjectContext(tmpDir), false, { configDir: tmpDir, runtime: 'codex' }) // no dryRun key — must default true
     );
 
     assert.equal(result.dry_run, true);

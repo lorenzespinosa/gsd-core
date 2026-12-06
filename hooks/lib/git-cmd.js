@@ -28,10 +28,18 @@
  * KIMI_TOOL_NAMES comment for the precedent this follows). Re-exported here
  * unchanged — every existing caller's behavior is identical (parity-asserted
  * in tests/token-scanner.test.cjs row 5).
+ *
+ * `splitShellStatements` is re-exported from the same seam for the same
+ * reason (#6242, review Major 2): the quote-aware statement split lives in
+ * ONE place beside `tokenizeShellLike` — whose quote grammar it mirrors —
+ * instead of a second hand-written scanner inside a hook. Consumers
+ * (gsd-workflow-guard.js's forceGitAddCwds) require it through this module,
+ * their tokenizer delegate, so hook and classifier can never drift apart on
+ * quote rules.
  */
 
 const path = require('path');
-const { tokenizeShellLike } = require(path.join(__dirname, '..', '..', 'gsd-core', 'bin', 'lib', 'token-scanner.cjs'));
+const { tokenizeShellLike, splitShellStatements } = require(path.join(__dirname, '..', '..', 'gsd-core', 'bin', 'lib', 'token-scanner.cjs'));
 
 /**
  * Git global options that take a following argument.
@@ -391,4 +399,4 @@ function resolveCommitSubject(messageArg) {
   return scan[idx].replace(/[ \t]+$/, '');
 }
 
-module.exports = { isGitSubcommand, tokenize, extractBranchArgument, skipToSubcommand, resolveCommitSubject };
+module.exports = { isGitSubcommand, tokenize, splitShellStatements, extractBranchArgument, skipToSubcommand, resolveCommitSubject };

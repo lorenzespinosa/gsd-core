@@ -405,10 +405,15 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
 // stayed one segment anchored on the first word (`echo`), and the `git add -f`
 // in the second statement was never examined. Only the SPACED spellings
 // (`echo hi ; git …`, `true && git …`) blocked. The fix splits the command
-// STRING at unquoted `;`, `&&`, `||`, `|` before tokenizing, so every
-// statement is examined regardless of operator spacing — while an operator
-// inside quotes stays part of its word (`echo "a;b"; git …` must still split
-// only after the closing quote).
+// STRING at unquoted statement separators before tokenizing — `;`, `&&`,
+// `||`, `|`, `|&`, a single `&`, `\n`, `\r` and runs of them (review of PR
+// 6344, Major 1) — via the shared `splitShellStatements` export from
+// src/token-scanner.cts, so every statement is examined regardless of
+// operator spacing while an operator inside quotes stays part of its word
+// (`echo "a;b"; git …` must still split only after the closing quote). The
+// splitter's own rows, properties and quote-grammar parity with
+// tokenizeShellLike live in tests/token-scanner.test.cjs (review Majors 1-2,
+// Minors 3-6); the rows below exercise the HOOK end-to-end.
 describe('#6242: every statement of a compound command is examined', () => {
   let agentRepo;
   let mainRepo;
@@ -487,4 +492,176 @@ describe('#6242: every statement of a compound command is examined', () => {
       assert.equal(r.stdout, '');
     });
   }
+
+  // Review of PR 6344, Major 1: statement separators beyond `;`/`&&`/`||`/`|`
+  // — newline (LF/CR/CRLF), a single `&` spaced or glued, `|&`, and RUNS of
+  // operators (`&&&`, `;;` collapse to one boundary). None is a regression
+  // (`next` allowed them too — the same defect class the PR addresses), but
+  // a multi-line Bash tool command is the commonest compound shape an agent
+  // emits, and `&`/`|&` are shell statement terminators. Each shape must
+  // block on an agent branch; each benign neighbour must stay allowed.
+  for (const [label, command] of [
+    ['newline (LF)', 'echo hi\ngit add -f secrets.env'],
+    ['newline (CRLF)', 'echo hi\r\ngit add -f secrets.env'],
+    ['newline (bare CR)', 'echo hi\rgit add -f secrets.env'],
+    ['single & (background terminator), spaced', 'echo hi & git add -f secrets.env'],
+    ['single & glued to the next statement', 'echo hi &git add -f secrets.env'],
+    ['|& (stderr pipe)', 'echo hi|&git add -f secrets.env'],
+    ['operator run &&& collapses to one boundary', 'echo hi&&&git add -f secrets.env'],
+    ['operator run ;; collapses to one boundary', 'echo hi;;git add -f secrets.env'],
+    ['lone leading & (hostile)', '& git add -f secrets.env'],
+  ]) {
+    test(`force-add behind a statement separator is blocked (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 2, `must block. stderr: ${r.stderr}`);
+      const output = JSON.parse(r.stdout);
+      assert.equal(output.code, 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN');
+      assert.equal(output.origin, 'force-add-detected');
+    });
+  }
+
+  // Major 1 benign neighbours — one per separator shape above.
+  for (const [label, command] of [
+    ['newline (LF)', 'echo hi\necho done'],
+    ['newline (CRLF)', 'echo hi\r\necho done'],
+    ['single & (background)', 'echo hi & echo done'],
+    ['|& (stderr pipe)', 'echo hi |& wc -l'],
+    ['operator run &&& (bash rejects it; nothing runs)', 'echo hi&&&echo done'],
+    ['operator run ;; (bash case-terminator spelling)', 'echo hi;; git status'],
+  ]) {
+    test(`benign neighbour stays allowed (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 0, `must stay allowed. stderr: ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    });
+  }
+
+  // Review Minor 3: backslash handling, both directions. The escaped `;` /
+  // `|` rows were WRONGLY BLOCKED pre-fix (2/0) — in a real shell `a\;git`
+  // is one word and no git runs (verified: `echo a\;git x` prints
+  // `a;git x`). The escaped-quote row was wrongly ALLOWed pre-fix (0/0) —
+  // the `\"` opened a phantom quote that swallowed the statements, while
+  // bash runs the middle statement (verified: `echo \";echo M; echo \"`
+  // prints ", M, ") — so it must block now.
+  for (const [label, command] of [
+    ['escaped quote — no phantom quote, the middle statement runs like bash', 'echo \\";git add -f secrets.env; echo \\"'],
+  ]) {
+    test(`force-add behind an escaped quote is blocked (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 2, `must block. stderr: ${r.stderr}`);
+      assert.equal(JSON.parse(r.stdout).origin, 'force-add-detected');
+    });
+  }
+
+  for (const [label, command] of [
+    ['escaped ; — one word, one echo, no git runs', 'echo a\\;git add -f secrets.env'],
+    ['escaped | — one word, one echo, no git runs', 'echo a\\|git add -f secrets.env'],
+    ['escaped ; with following space — still one echo', 'echo hi\\; git status'],
+  ]) {
+    test(`escaped operator stays one statement and is allowed (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 0, `must stay allowed — no git add runs in a real shell. stderr: ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    });
+  }
+
+  // Review Minor 4: hostile inputs and negative proof for the splitter.
+  // Hostile: single-quoted operator, unterminated quote, escaped separator,
+  // lone `&`, `;;` (blocked twin above), `|&` and newline (blocked twins
+  // above). Negative: the over-split direction — a quoted `;` followed by a
+  // NON-force git command must not block.
+  for (const [label, command] of [
+    ['single-quoted operator is part of its word', "echo 'a;b' hi"],
+    ['unterminated quote swallows the rest into one statement', 'echo "a; git add -f secrets.env'],
+    ['quoted ; then a non-force git command (over-split negative)', 'echo "a;b"; git status'],
+    ['escaped ; keeps a git command inside one echo statement', 'echo hi\\; git status'],
+  ]) {
+    test(`hostile/negative row stays allowed (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 0, `must stay allowed. stderr: ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    });
+  }
+
+  // Review Minor 1 — RECORDED GAP (pre-existing on `next` and the pre-review
+  // head alike; pinned here so the gap is a decision, not an accident): when
+  // the bracket, substitution or keyword LEADS, the leading token keeps it
+  // and the classifier never sees `git`. This examiner splits statements; it
+  // is not a shell parser, and parsing grouping/substitution/keyword forms is
+  // deliberately out of scope.
+  for (const [label, command] of [
+    ['subshell parentheses', '(git add -f secrets.env)'],
+    ['subshell parentheses, spaced', '( git add -f secrets.env )'],
+    ['brace group', '{ git add -f secrets.env; }'],
+    ['command substitution', 'echo $(git add -f secrets.env)'],
+    ['backtick substitution', 'echo `git add -f secrets.env`'],
+    ['negation keyword', '! git add -f secrets.env'],
+    ['if keyword', 'if true; then git add -f secrets.env; fi'],
+    ['for keyword', 'for i in 1; do git add -f secrets.env; done'],
+  ]) {
+    test(`grouping/substitution/keyword form stays allowed — recorded gap (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 0, `recorded gap: allowed on next and pre-review head alike. stderr: ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    });
+  }
+
+  // Minor 1, the other half: where the bracket is NOT the first token, the
+  // statement split already examines the inner command and blocks.
+  for (const [label, command] of [
+    ['subshell with a compound body', '(echo hi;git add -f secrets.env)'],
+    ['brace group with a compound body', '{ echo hi; git add -f secrets.env; }'],
+  ]) {
+    test(`bracket after the first token exposes the inner statement — blocked (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 2, `must block. stderr: ${r.stderr}`);
+      assert.equal(JSON.parse(r.stdout).origin, 'force-add-detected');
+    });
+  }
+
+  // Review Minor 2 — RECORDED SCOPE (pre-existing, all 0/0 on next and the
+  // pre-review head): one-word wrapper prefixes (`time`, `command`, `\git`,
+  // `env`) and indirections (`bash -c`, `eval`, `xargs`, `sudo`/`nohup`/
+  // `exec`) stay allowed because the first word is another command.
+  // Teaching skipToSubcommand the wrapper vocabulary is deliberately out of
+  // scope for this fix — minimized risk; pinned so the gap is recorded.
+  for (const [label, command] of [
+    ['time prefix', 'time git add -f secrets.env'],
+    ['command prefix', 'command git add -f secrets.env'],
+    ['backslash-escaped git', '\\git add -f secrets.env'],
+    ['env prefix', 'env git add -f secrets.env'],
+    ['bash -c indirection', "bash -c 'git add -f secrets.env'"],
+    ['eval indirection', "eval 'git add -f secrets.env'"],
+    ['xargs indirection', 'echo x | xargs git add -f'],
+    ['sudo prefix', 'sudo git add -f secrets.env'],
+    ['nohup prefix', 'nohup git add -f secrets.env'],
+    ['exec prefix', 'exec git add -f secrets.env'],
+  ]) {
+    test(`wrapper/indirection form stays allowed — recorded scope (${label})`, () => {
+      const r = runGuard(command, agentRepo);
+      assert.equal(r.exitCode, 0, `recorded scope: allowed on next and pre-review head alike. stderr: ${r.stderr}`);
+      assert.equal(r.stdout, '');
+    });
+  }
+
+  // Review Nit 1 — heredoc-body false positive, pinned as CONSERVATIVE: the
+  // body is data, not a command, but the examiner cannot see heredoc
+  // context, and the spaced form `use x ; git add -f y` was already blocked
+  // before #6242. Over-block direction, accepted.
+  test('heredoc body containing a force-add-looking line is blocked (conservative, recorded)', () => {
+    const r = runGuard("cat > f <<'EOF'\nuse x; git add -f secrets.env\nEOF", agentRepo);
+    assert.equal(r.exitCode, 2, 'conservative over-block, pinned as recorded behavior');
+    assert.equal(JSON.parse(r.stdout).origin, 'force-add-detected');
+  });
+
+  // Review Nit 2 — `cd` cwd tracking is a RECORDED GAP: only `-C` is
+  // resolved per statement, so a force-add reached via `cd` is probed at the
+  // payload cwd (here main), not the directory cd'd into. Pre-existing
+  // (0/0); adding a `cd` tracker would need shell state this examiner does
+  // not model.
+  test('cd into the agent repo then force-add stays allowed from a main cwd — recorded gap', () => {
+    const r = runGuard(`cd ${JSON.stringify(agentRepo)} && git add -f secrets.env`, mainRepo);
+    assert.equal(r.exitCode, 0, 'recorded gap: cwd tracking covers -C only, not cd');
+    assert.equal(r.stdout, '');
+  });
 });

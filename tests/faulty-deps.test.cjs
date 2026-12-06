@@ -187,7 +187,7 @@ describe('A. execGit normalization (#3071)', () => {
     // degrades to the lexical start directory without throwing — a
     // `typeof === 'string'` check would still pass if a shape regrowth returned
     // some other reason.
-    const ctx = resolveProjectContext(tmpDir, { deps: { execGit: sharedStub } });
+    const ctx = resolveProjectContext(tmpDir, { deps: { readGitLayout: () => null, execGit: sharedStub } });
     assert.strictEqual(ctx.worktreeRoot, tmpDir);
     assert.strictEqual(ctx.repoRoot, tmpDir);
     assert.strictEqual(ctx.gitCommonDir, null);
@@ -200,7 +200,7 @@ describe('A. execGit normalization (#3071)', () => {
     // trySymbolicRef treats an empty stdout as "unset" regardless of exit
     // code (src/git-base-branch.cts:105) — it must return null, not merely
     // return without throwing.
-    assert.strictEqual(trySymbolicRef(tmpDir, sharedStub), null);
+    assert.strictEqual(trySymbolicRef(resolveProjectContext(tmpDir), sharedStub), null);
 
     // worktree-base-ref.cts:88 — evaluateWorktreeBaseDegrade threads
     // deps.execGit. Derived: `git rev-parse HEAD` answers exitCode:0 with

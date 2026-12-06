@@ -24,8 +24,9 @@ const path = require('node:path');
 const os = require('node:os');
 const { runNode } = require('./helpers/process-seam.cjs');
 
-const { runMinimalInstall } = require('./helpers/install-shared.cjs');
+const { copyRuntimeFixture } = require('./helpers/install-shared.cjs');
 const { cleanup } = require('./helpers.cjs');
+const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 // Absolute path to the built module, spawned in a child process below so the
@@ -38,7 +39,7 @@ describe('#2071: effort sync runs in an installed runtime (no package-root bin/i
   test('effort sync does not crash reaching for the un-shipped bin/install.js', () => {
     if (process.platform === 'win32') return; // install layout is POSIX-path-shaped
 
-    const { configDir, root } = runMinimalInstall({ runtime: 'claude', scope: 'global' });
+    const { configDir, root } = copyRuntimeFixture({ runtime: 'claude', scope: 'global' });
     try {
       // Installed layout invariant: the package-root installer is never copied in.
       assert.ok(!fs.existsSync(path.join(root, 'bin', 'install.js')), 'installed home must not contain bin/install.js');
@@ -54,7 +55,7 @@ describe('#2071: effort sync runs in an installed runtime (no package-root bin/i
       const gsdTools = path.join(configDir, 'gsd-core', 'bin', 'gsd-tools.cjs');
       const result = runNode(
         [gsdTools, 'effort', 'sync', '--config-dir', configDir],
-        { cwd: root, env: { ...process.env, HOME: root }, timeoutMs: PROBE_TIMEOUT_MS },
+        { cwd: root, env: isolatedEnv({ home: root }), timeoutMs: PROBE_TIMEOUT_MS },
       );
       const combined = `${result.stdout || ''}${result.stderr || ''}`;
 
@@ -121,11 +122,11 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
     const opts = { dryRun, configDir, runtime };
     const script = [
       `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-      `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+      `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
     ].join('\n');
     const spawned = runNode(['-e', script], {
       cwd,
-      env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+      env: isolatedEnv({ home, override: { GSD_HOME: home } }),
     });
     assert.strictEqual(
       spawned.exitCode, 0,
@@ -262,12 +263,12 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         '  return result;',
         '};',
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
         'process.stdout.write("###CAPTURE_START###" + JSON.stringify(captures) + "###CAPTURE_END###");',
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -606,12 +607,12 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalReadFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, ${raw}, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, ${raw}, ${JSON.stringify(opts)});`,
       ].join('\n');
 
       const jsonRun = runNode(['-e', makeScript(false)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         jsonRun.exitCode, 0,
@@ -629,7 +630,7 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
 
       const rawRun = runNode(['-e', makeScript(true)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         rawRun.exitCode, 0,
@@ -671,12 +672,12 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalWriteFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, ${raw}, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, ${raw}, ${JSON.stringify(opts)});`,
       ].join('\n');
 
       const jsonRun = runNode(['-e', makeScript(false)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         jsonRun.exitCode, 0,
@@ -700,7 +701,7 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
 
       const rawRun = runNode(['-e', makeScript(true)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         rawRun.exitCode, 0,
@@ -746,12 +747,12 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalWriteFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, ${raw}, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, ${raw}, ${JSON.stringify(opts)});`,
       ].join('\n');
 
       const jsonRun = runNode(['-e', makeScript(false)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         jsonRun.exitCode, 0,
@@ -766,7 +767,7 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
 
       const rawRun = runNode(['-e', makeScript(true)], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         rawRun.exitCode, 0,
@@ -877,11 +878,11 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalWriteFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -933,11 +934,11 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalReadFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -983,11 +984,11 @@ describe('#3706: effort sync maintains OpenCode variant: frontmatter', () => {
         `  return originalWriteFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, true, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, true, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -1040,11 +1041,11 @@ describe('#3243: effort sync strips Anthropic-flavored model pins from Codex age
       const opts = { dryRun: false, configDir, runtime: 'codex' };
       const script = [
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -1094,11 +1095,11 @@ describe('#3243: effort sync strips Anthropic-flavored model pins from Codex age
         `  return originalReadFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -1142,11 +1143,11 @@ describe('#3243: effort sync strips Anthropic-flavored model pins from Codex age
         `  return originalReadFileSync.call(fs, targetPath, ...rest);`,
         `};`,
         `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-        `cmdEffortSync(${JSON.stringify(cwd)}, true, ${JSON.stringify(opts)});`,
+        `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, true, ${JSON.stringify(opts)});`,
       ].join('\n');
       const spawned = runNode(['-e', script], {
         cwd,
-        env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+        env: isolatedEnv({ home, override: { GSD_HOME: home } }),
       });
       assert.strictEqual(
         spawned.exitCode, 0,
@@ -1187,11 +1188,11 @@ describe('#3706: frontmatter line editors are scoped to the matched block', () =
     const opts = { dryRun: false, configDir, runtime: 'claude' };
     const script = [
       `const { cmdEffortSync } = require(${JSON.stringify(COMMANDS_CJS)});`,
-      `cmdEffortSync(${JSON.stringify(cwd)}, false, ${JSON.stringify(opts)});`,
+      `cmdEffortSync(${'require(' + JSON.stringify(require('node:path').join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs')) + ').resolveProjectContext(' + JSON.stringify(cwd) + ')'}, false, ${JSON.stringify(opts)});`,
     ].join('\n');
     const spawned = runNode(['-e', script], {
       cwd,
-      env: { ...process.env, HOME: home, USERPROFILE: home, GSD_HOME: home },
+      env: isolatedEnv({ home, override: { GSD_HOME: home } }),
     });
     assert.strictEqual(
       spawned.exitCode, 0,

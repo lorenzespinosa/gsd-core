@@ -24,6 +24,7 @@ const os = require('node:os');
 
 const fc = require('./helpers/fast-check-setup.cjs');
 const { runGsdTools, cleanup } = require('./helpers.cjs');
+const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
 const {
   resolveModelInternal,
@@ -38,6 +39,7 @@ const { AGENT_DEFAULT_TIERS, nextTier } = require('../gsd-core/bin/lib/model-pro
 const { loadConfig } = require('../gsd-core/bin/lib/config-loader.cjs');
 const { hostBehaviorsFor } = require('../gsd-core/bin/lib/runtime-name-policy.cjs');
 const { runtimes: REGISTRY_RUNTIMES } = require('../gsd-core/bin/lib/capability-registry.cjs');
+const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 const AGENTS = Object.keys(MODEL_PROFILES);
 const ALIAS_TIERS = new Set([...VALID_TIERS].filter((t) => t !== 'inherit'));
@@ -82,19 +84,19 @@ function withEnv(dir, runtime, extra, fn) {
 }
 
 function resolveIn(dir, agent, runtime, extra = {}) {
-  return withEnv(dir, runtime, extra, () => resolveModelInternal(dir, agent));
+  return withEnv(dir, runtime, extra, () => resolveModelInternal(stubProjectContext(dir), agent));
 }
 
 function tierIn(dir, agent, runtime) {
-  return withEnv(dir, runtime, {}, () => resolveTierInternal(dir, agent));
+  return withEnv(dir, runtime, {}, () => resolveTierInternal(stubProjectContext(dir), agent));
 }
 
 function resolveForTierIn(dir, agent, runtime, attempt) {
-  return withEnv(dir, runtime, {}, () => resolveModelForTier(dir, agent, attempt));
+  return withEnv(dir, runtime, {}, () => resolveModelForTier(stubProjectContext(dir), agent, attempt));
 }
 
 function cli(dir, args, env = {}) {
-  const r = runGsdTools(args, dir, { HOME: dir, USERPROFILE: dir, GSD_HOME: dir, GSD_RUNTIME: 'claude', CLAUDE_CODE_SUBAGENT_MODEL: '', ...env });
+  const r = runGsdTools(args, dir, isolatedEnv({ home: dir, override: { GSD_HOME: dir, GSD_RUNTIME: 'claude', CLAUDE_CODE_SUBAGENT_MODEL: '', ...env } }));
   assert.ok(r.success, `${args} failed: ${r.error}`);
   return r.output;
 }
@@ -216,7 +218,7 @@ describe('#3703: runtimes without native aliases keep the blank', () => {
   test('GSD_RUNTIME names a registered runtime: loadConfig materializes it as config.runtime (pi, vscode, zcode)', () => {
     dir = mkProject({ model_profile: 'balanced' });
     for (const rt of ['pi', 'vscode', 'zcode']) {
-      assert.strictEqual(withEnv(dir, rt, {}, () => loadConfig(dir)).runtime, rt, rt);
+      assert.strictEqual(withEnv(dir, rt, {}, () => loadConfig(stubProjectContext(dir))).runtime, rt, rt);
     }
   });
 
@@ -389,7 +391,7 @@ describe('#3703: dynamic_routing under omit escalates by tier alias', () => {
     // non-native control: the same defaults DO blank the model there.
     assert.strictEqual(resolveIn(dir, MAPPER, NON_NATIVE_NO_MAP[0]), '');
     // provider ladder is live on claude because the omit was not applied.
-    const r = withEnv(dir, 'claude', {}, () => resolveProviderEscalation(dir, MAPPER, 1, true));
+    const r = withEnv(dir, 'claude', {}, () => resolveProviderEscalation(stubProjectContext(dir), MAPPER, 1, true));
     assert.strictEqual(r.escalated, true);
     assert.strictEqual(r.to, 'gpt-x');
   });
@@ -493,7 +495,7 @@ describe('#3703: provider_escalation under omit', () => {
   const MAPPER = 'gsd-codebase-mapper';
 
   function ladder(cwd, runtime, attempt) {
-    return withEnv(cwd, runtime, {}, () => resolveProviderEscalation(cwd, MAPPER, attempt, true));
+    return withEnv(cwd, runtime, {}, () => resolveProviderEscalation(stubProjectContext(cwd), MAPPER, attempt, true));
   }
 
   test('claude + omit keeps the tier alias and does not swap providers', () => {
