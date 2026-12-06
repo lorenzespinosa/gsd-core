@@ -73,6 +73,7 @@ import { isDelimiterRow, splitTableRow } from './markdown-table.cjs';
 import { findProgressSection } from './roadmap-progress.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import planningScopeMod = require('./planning-scope.cjs');
+import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 const { SCOPE } = planningScopeMod;
 type Scope = planningScopeMod.Scope;
 
@@ -591,7 +592,7 @@ function computeMilestoneSectionEnd(
     if (h.level > level) continue;
     // Mirrors old stopPattern: level-bounded, not a Phase heading, milestone marker
     if (/^Phase\s+\S/i.test(h.text)) continue;
-    if (/v\d+\.\d+|✅|📋|🚧/i.test(h.text)) return h.offset;
+    if (MILESTONE_LEADING_VERSION_RE.test(h.text) || /✅|📋|🚧/.test(h.text)) return h.offset;
     if (additionalBoundary?.(h)) return h.offset;
   }
   return content.length;
@@ -642,6 +643,8 @@ function listMilestoneHeadings(content: string): Array<{ heading: string; versio
     // — the two owners agree on WHICH milestone headings are selected, not on
     // raw heading text.
     const heading = m[0].replace(/^#{1,3}\s+/, '').trim();
+    // #6149: a heading that only MENTIONS a version is not a milestone heading.
+    if (!MILESTONE_LEADING_VERSION_RE.test(heading)) continue;
     const extracted = extractMilestoneHeadingName(heading);
     if (extracted === null) continue; // no version token on this heading — not a milestone heading
     out.push({
@@ -660,6 +663,18 @@ function listMilestoneHeadings(content: string): Array<{ heading: string; versio
 // rather than typing `^#{1,3}\s+(?!Phase\s+\S)` a second time — the exact
 // duplication class ADR-3180 §7.2's widened guard exists to catch.
 const MILESTONE_HEADING_LINE_SOURCE = '^#{1,3}\\s+(?!Phase\\s+\\S)[^\\n]*';
+
+// #6149: the ONE rule for "this heading is a milestone's heading": its version token LEADS the heading text. Before the
+// token only a status emoji (✅ 📋 🚧), bold markers, the word `Roadmap` (`## Roadmap v2.0: Name`), a Milestone label (`Milestone
+// v1.0`, `Current Milestone: v3.0`, `Milestone 1: First Milestone v1.0`) and an ADR-612 bracket id (`[GSD.02] v2.0: …`)
+// may stand, so `## Carried forward to v0.5.0 (inputs, not phases)` mentions a version without being that milestone's
+// heading. Selection (`locateMilestoneHeadings`), enumeration (`listMilestoneHeadings`), section detection
+// (`MILESTONE_HEADING_SIGNAL_PATTERN`, `milestoneSections`), the section end (`computeMilestoneSectionEnd`) and the window
+// classifiers (`hasVersionedMilestones`, the preamble and earliest-milestone cutoffs) all read it, so they cannot disagree.
+const MILESTONE_LEADING_FILLER = '(?:[\\s✅📋🚧*]|Roadmap\\b|\\[[^\\]\\n]{0,64}\\])*';
+// At most ONE bounded Milestone label (never a repeated group: a repeated label would be ambiguous and backtrack badly).
+const MILESTONE_LEADING_PREFIX = `${MILESTONE_LEADING_FILLER}(?:[\\w :'-]{0,60}?Milestone\\b(?:\\s+\\d+)?:?${MILESTONE_LEADING_FILLER})?`;
+const MILESTONE_LEADING_VERSION_RE = new RegExp(`^${MILESTONE_LEADING_PREFIX}v\\d+\\.\\d+`, 'i');
 
 /**
  * #4304: classify one level-1..3 heading through the same milestone grammar
@@ -706,12 +721,13 @@ function locateMilestoneHeadings(content: string, version: string): RegExpExecAr
   // `\b` alone is what preserves the #730 sub-milestone selection this
   // function owns: `v2.0` still matches inside `v2.0.1`, `v8.0` still
   // matches `## v8.0-B …`.
-  const boundary = new RegExp(`${escapedVersion}\\b`, 'i');
+  // #6149: and the version token must LEAD the heading text (MILESTONE_LEADING_PREFIX), not merely appear in it.
+  const boundary = new RegExp(`^${MILESTONE_LEADING_PREFIX}v?${escapedVersion}\\b`, 'i');
   const pattern = new RegExp(`(${MILESTONE_HEADING_LINE_SOURCE})`, 'gmi');
   const matches: RegExpExecArray[] = [];
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(content)) !== null) {
-    if (boundary.test(m[1])) matches.push(m);
+    if (boundary.test(m[1].replace(/^#{1,3}\s+/, ''))) matches.push(m);
   }
   return matches;
 }
@@ -737,7 +753,9 @@ function isMilestoneBoundedInRoadmap(content: string, version: string): boolean 
  * copies by construction, so this was found by review instead.
  */
 function hasVersionedMilestones(content: string): boolean {
-  return /^#{1,3}\s+.*v\d+\.\d+/mi.test(content);
+  // A Phase title mentioning a version still counts here (this predicate's pinned behaviour); any other heading must lead
+  // with its version (#6149).
+  return new RegExp(`^#{1,3}\\s+(?:(?=Phase\\s+\\S).*v\\d+\\.\\d+|${MILESTONE_LEADING_PREFIX}v\\d+\\.\\d+)`, 'mi').test(content);
 }
 
 /**
@@ -761,11 +779,79 @@ function hasRecognizedVersionedMilestoneHeading(content: string): boolean {
     && listMilestoneHeadings(`${'#'.repeat(heading.level)} ${heading.text}`).length > 0);
 }
 
+const STATE_MILESTONE_ECHO_LIMIT = 80;
+
+/**
+ * #5726: STATE.md's `milestone:` value is untrusted text. Cap it at
+ * `STATE_MILESTONE_ECHO_LIMIT` characters (ellipsis past the cap), then quote it
+ * with `JSON.stringify` (the `phase.cts` precedent for echoed user text), which
+ * escapes ESC/BEL/newlines; the characters JSON leaves raw but a terminal acts on
+ * are escaped too: DEL and C1 controls, zero-width and direction marks
+ * (U+200B-U+200F), line/paragraph separators and bidi embeddings/overrides
+ * (U+2028-U+202E), the invisible-format block (U+2060-U+206F, incl. bidi
+ * isolates), soft hyphen (U+00AD), Arabic letter mark (U+061C), Mongolian
+ * vowel separator (U+180E), interlinear annotations (U+FFF9-U+FFFB) and the
+ * BOM (U+FEFF).
+ */
+function echoStateMilestone(value: string): string {
+  const chars = Array.from(value);
+  const capped = chars.length > STATE_MILESTONE_ECHO_LIMIT
+    ? `${chars.slice(0, STATE_MILESTONE_ECHO_LIMIT).join('')}…`
+    : value;
+  return JSON.stringify(capped).replace(
+    /[\u007f-\u009f\u{ad}\u{61c}\u{180e}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{206f}\u{feff}\u{fff9}-\u{fffb}]/gu,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
+/**
+ * #6271: the cause and the fix for an UNSCOPED milestone scope (ADR-3180 rows 4 and 5 of `classifyMilestoneWindow`),
+ * for a verb that declines on it; one owner, so every decline site says the same true thing. Read-only: it
+ * re-reads ROADMAP.md and STATE.md, it never decides the scope. The causes differ and so do the fixes:
+ *  - STATE names a version, the ROADMAP has milestone headings but none for it (row 5): add its heading above its
+ *    phases (below them the window is empty, TRUNCATED), or correct STATE;
+ *  - STATE names a version, the ROADMAP has no milestone heading (row 5): `milestone: null`, or add a heading;
+ *  - STATE names none, the ROADMAP has milestone headings (row 4): name one in STATE;
+ *  - STATE names none and only a Phase title carries a version (row 4: `hasVersionedMilestones` counts it,
+ *    `hasRecognizedVersionedMilestoneHeading` does not): reword the title; `milestone: null` changes nothing.
+ * Returns '' when a file is unreadable. The version is STATE.md text, so it goes through the #5726 sanitizer.
+ */
+function describeUnscopedMilestone(ctx: ProjectContext, ws?: string | null): string {
+  requireProjectContext(ctx, 'describeUnscopedMilestone');
+  let content: string | null = null;
+  let stateRaw: string | null = null;
+  try {
+    content = platformReadSync(path.join(planningDir(ctx, ws), 'ROADMAP.md'));
+    stateRaw = platformReadSync(path.join(planningDir(ctx, ws), 'STATE.md'));
+  } catch {
+    return '';
+  }
+  if (content === null) return '';
+  const scalar = stateRaw === null ? null : readStateMilestoneScalar(stateRaw);
+  const version = scalar === null ? null : classifyMilestoneScalar(scalar).version;
+  const recognized = hasRecognizedVersionedMilestoneHeading(content);
+  if (version !== null) {
+    const v = echoStateMilestone(version);
+    return recognized
+      ? `Cause: STATE.md names milestone ${v}, but ROADMAP.md has no milestone heading for it. Fix: add a heading for ${v} above its phases in ROADMAP.md, or correct the milestone field in STATE.md.`
+      : `Cause: STATE.md names milestone ${v}, but ROADMAP.md has no milestone headings at all. Fix: set the milestone field in STATE.md to null (a ROADMAP with no milestone headings is one milestone), or add a heading for ${v} above its phases in ROADMAP.md.`;
+  }
+  if (hasVersionedMilestones(content)) {
+    return recognized
+      ? 'Cause: STATE.md names no milestone, but ROADMAP.md has milestone headings. Fix: set the milestone field in STATE.md to one of them.'
+      : 'Cause: ROADMAP.md has no milestone heading, but a Phase title contains a version (vX.Y), which reads as one. Fix: reword that Phase title.';
+  }
+  return 'Cause: the current milestone window could not be resolved. Fix: make the milestone field in STATE.md match a milestone heading in ROADMAP.md, or set it to null for a ROADMAP with no milestone headings.';
+}
+
 // This file's milestone-heading vocabulary: a version token (`v1.2`-style),
 // a ✅/🚧/📋 status marker, or the word "Milestone". Tested against a
 // non-Phase heading's own text by `hasMilestoneSectioning` below — this
 // module's sole owner of "is this heading a milestone heading".
-const MILESTONE_HEADING_SIGNAL_PATTERN = /v\d+\.\d+|✅|📋|🚧|\bMilestone\b/i;
+const MILESTONE_HEADING_SIGNAL_PATTERN = {
+  // The version signal is the LEADING token (#6149); a status marker or the word `Milestone` anywhere still signals.
+  test: (text: string): boolean => MILESTONE_LEADING_VERSION_RE.test(text) || /✅|📋|🚧|\bMilestone\b/i.test(text),
+};
 
 /**
  * #3184/#3204/#2828/#1761/#3185: could a WHOLE-DOCUMENT phase count conflate
@@ -950,7 +1036,7 @@ function milestoneSections(content: string): MilestoneSection[] {
     if (/^Phase\s+\S/i.test(heading.text)) continue;
     if (!MILESTONE_HEADING_SIGNAL_PATTERN.test(heading.text)) continue;
 
-    const extracted = extractMilestoneHeadingName(heading.text);
+    const extracted = MILESTONE_LEADING_VERSION_RE.test(heading.text) ? extractMilestoneHeadingName(heading.text) : null;
     const version = extracted?.version ?? null;
     const versionMajor = version?.match(/^v(\d+)/i);
     const milestoneInt = versionMajor ? parseInt(versionMajor[1], 10) : null;
@@ -969,7 +1055,7 @@ function milestoneSections(content: string): MilestoneSection[] {
   while ((detailsMatch = detailsPattern.exec(content)) !== null) {
     const summary = detailsMatch[0].match(/<summary[^>]*>([^<]*)<\/summary>/i)?.[1]?.trim() ?? '';
     if (!MILESTONE_HEADING_SIGNAL_PATTERN.test(summary)) continue;
-    const extracted = extractMilestoneHeadingName(summary);
+    const extracted = MILESTONE_LEADING_VERSION_RE.test(summary) ? extractMilestoneHeadingName(summary) : null;
     const version = extracted?.version ?? null;
     const versionMajor = version?.match(/^v(\d+)/i);
     const milestoneInt = versionMajor ? parseInt(versionMajor[1], 10) : null;
@@ -1155,6 +1241,20 @@ function scanMilestonePhaseIdSets(
 ): { ids: Set<string>; qualifiedIds: Set<string> } {
   const ids = new Set<string>();
   const qualifiedIds = new Set<string>();
+  // #5895: one phase is one member, whatever its zero-padding. The heading,
+  // bullet and table scans each see their own spelling (`02.1`, `2.1`), so a
+  // token joins `ids` only when its canonical form is new; the first-seen
+  // spelling is the member. Only a token that FULLY matches the numeric grammar
+  // is canonicalized: normalizePhaseName reads a numeric prefix, so it would
+  // fold the distinct custom ids `2fa` and `2fb` into one. Every other token
+  // (custom, bracket, sentinel) is its own key.
+  const declared = new Set<string>();
+  const addId = (token: string): void => {
+    const key = NUMERIC_PHASE_ID_RE.test(token) ? phaseIdModule.normalizePhaseName(token) : token;
+    if (declared.has(key)) return;
+    declared.add(key);
+    ids.add(token);
+  };
   // Use tokenizeHeadings (fence-aware) instead of stripFencedLines + regex.
   // T4 seam migration: phase headings inside fences are excluded automatically.
   // #1729: `(?:\s*\([^)\n]{0,200}\))?` tolerates a pre-colon ( ) tag (literal mirror of OPTIONAL_PHASE_TAG_SOURCE).
@@ -1177,7 +1277,7 @@ function scanMilestonePhaseIdSets(
     // This scan's legacy contract excludes only the 999 icebox range. Keep the
     // narrower rule so real decimal phase 00.1 is not swallowed as milestone 0.
     if (/^999\b/.test(token)) continue;
-    ids.add(token);
+    addId(token);
     if (bracketId && !token.includes('-')) qualifiedIds.add(`${bracketId}-${token}`);
   }
   // #2199: also count bullet/checkbox phase entries (`- [ ] **Phase N — name**`)
@@ -1187,13 +1287,17 @@ function scanMilestonePhaseIdSets(
   const scanner = new RegExp(BULLET_PHASE_LINE_PATTERN.source, 'gim');
   const unfenced = stripFencedCode(window).text;
   while ((bm = scanner.exec(unfenced)) !== null) {
-    if (!/^999\b/.test(bm[1])) ids.add(bm[1]);
+    if (!/^999\b/.test(bm[1])) addId(bm[1]);
   }
   // #3577: table-declared ids join the same membership set — the milestone
   // filter must not collapse a table-house-style window to zero-count.
-  for (const tr of collectTablePhaseRows(window)) ids.add(tr.id);
+  for (const tr of collectTablePhaseRows(window)) addId(tr.id);
   return { ids, qualifiedIds };
 }
+
+// A phase token made only of the numeric phase grammar: `2`, `02`, `2.1`, `12A`,
+// `1-2`, `01-02.1`. Defined beside its one reader (scanMilestonePhaseIdSets).
+const NUMERIC_PHASE_ID_RE = /^\d+(?:-\d+)*[A-Za-z]?(?:\.\d+)*$/;
 
 /**
  * Public #3262 owner contract: the declared-id Set remains directly iterable.
@@ -1533,7 +1637,9 @@ function readStateMilestoneScalar(stateRaw: string): string | null {
  *   expose it (its 20 callers are not the scope-axis consumers; V005's
  *   router site and `getMilestonePhaseFilter` resolve and thread it).
  */
-function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: string | null, phaseIdConvention?: string | null): { value: string; scope: Scope; unresolvedMilestone?: string; shippedMilestone?: string } {
+function extractCurrentMilestoneScoped(content: string, ctx?: ProjectContext, ws?: string | null, phaseIdConvention?: string | null): { value: string; scope: Scope; unresolvedMilestone?: string; shippedMilestone?: string } {
+  if (ctx !== undefined) requireProjectContext(ctx, 'extractCurrentMilestoneScoped');
+  const cwd = ctx?.projectRoot;
   if (!cwd) {
     // Row 1: a deliberate unscoped read (no cwd supplied) is a real answer —
     // the caller asked for no scoping, so whole-document is COMPLETE.
@@ -1546,7 +1652,7 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
   // not from the in-progress bullet guess below.
   let versionFromState = false;
   try {
-    const statePath = path.join(planningDir(cwd, ws), 'STATE.md');
+    const statePath = path.join(planningDir(ctx, ws), 'STATE.md');
     const stateRaw = platformReadSync(statePath);
     if (stateRaw !== null) {
       const milestoneScalar = readStateMilestoneScalar(stateRaw);
@@ -1612,7 +1718,7 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
   let bracketScopeConvention: string | null = phaseIdConvention ?? null;
   if (phaseIdConvention === undefined) {
     try {
-      bracketScopeConvention = resolvePhaseIdConvention(cwd, ws);
+      bracketScopeConvention = resolvePhaseIdConvention(ctx, ws);
     } catch { /* unresolvable convention → preserve the legacy fallback */ }
   }
   if (headingMatches.length === 0) {
@@ -1631,7 +1737,7 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
         const detailsEnd = closingMatch
           ? detailsOpenIdx + (closingMatch.index ?? 0) + '</details>'.length
           : content.length;
-        const anyMilestoneOrDetails = /^#{1,3}\s+(?!Phase\s+\S)(?:.*v\d+\.\d+|✅|📋|🚧|🔄)|<details/im;
+        const anyMilestoneOrDetails = new RegExp(`^#{1,3}\\s+(?!Phase\\s+\\S)(?:${MILESTONE_LEADING_PREFIX}v\\d+\\.\\d+|✅|📋|🚧|🔄)|<details`, 'im');
         const firstMilestoneMatch = content.match(anyMilestoneOrDetails);
         const preambleCutoff = firstMilestoneMatch ? firstMilestoneMatch.index! : detailsOpenIdx;
         const preamble = stripTaggedBlocks(content.slice(0, preambleCutoff), 'details')
@@ -1702,7 +1808,7 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
     currentMilestoneHeadings,
   );
 
-  const anyMilestonePattern = /^#{1,3}\s+(?!Phase\s+\S)(?:.*v\d+\.\d+|✅|📋|🚧)/im;
+  const anyMilestonePattern = new RegExp(`^#{1,3}\\s+(?!Phase\\s+\\S)(?:${MILESTONE_LEADING_PREFIX}v\\d+\\.\\d+|✅|📋|🚧)`, 'im');
   let earliestMilestoneIndex: number | null;
   if (!bracketBoundaryActive) {
     // #2761 B3: the LEGACY (non-bracket-shaped) path stays a raw
@@ -1745,7 +1851,7 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
     for (const h of currentMilestoneHeadings) {
       if (h.level > 3) continue;
       if (/^Phase\s+\S/i.test(h.text)) continue;
-      if (/v\d+\.\d+|✅|📋|🚧/i.test(h.text)) { earliestMilestoneIndex = h.offset; break; }
+      if (MILESTONE_LEADING_VERSION_RE.test(h.text) || /✅|📋|🚧/.test(h.text)) { earliestMilestoneIndex = h.offset; break; }
     }
   }
   if (bracketBoundaryActive) {
@@ -1929,8 +2035,9 @@ function extractCurrentMilestoneScoped(content: string, cwd?: string, ws?: strin
  * stays `string`. `extractCurrentMilestoneScoped` is the real owner; callers
  * that need to branch on scope opt in to it directly.
  */
-function extractCurrentMilestone(content: string, cwd?: string, ws?: string | null): string {
-  return extractCurrentMilestoneScoped(content, cwd, ws).value;
+function extractCurrentMilestone(content: string, ctx?: ProjectContext, ws?: string | null): string {
+  if (ctx !== undefined) requireProjectContext(ctx, 'extractCurrentMilestone');
+  return extractCurrentMilestoneScoped(content, ctx, ws).value;
 }
 
 /**
@@ -2134,11 +2241,12 @@ function milestoneVersionAtOffset(content: string, offset: number): string | nul
  * archive ends (the caller declines); `activeRange` is the active milestone's
  * range in `visible` coordinates.
  */
-function maskArchivedDetails(content: string, cwd: string): { visible: string; restore: (edited: string) => string | null; hiddenInActive: string; ambiguous: boolean; activeRange: { start: number; end: number } | null } {
+function maskArchivedDetails(content: string, ctx: ProjectContext): { visible: string; restore: (edited: string) => string | null; hiddenInActive: string; ambiguous: boolean; activeRange: { start: number; end: number } | null } {
+  requireProjectContext(ctx, 'maskArchivedDetails');
   if (!/<details\b/i.test(content) && !MILESTONE_CLOSED_MARKER_PATTERN.test(content)) {
     return { visible: content, restore: (edited) => edited, hiddenInActive: '', ambiguous: false, activeRange: null };
   }
-  const resolved = currentMilestoneRawRanges(content, cwd);
+  const resolved = currentMilestoneRawRanges(content, ctx);
   // A stale STATE can name a milestone whose own heading is closed (all headings closed): nothing is active, so everything shipped stays masked.
   const ranges = resolved && !isClosedMilestoneHeading(content.slice(resolved.primary.start).split('\n', 1)[0]) ? resolved : null;
   const active = ranges ? [ranges.primary, ...(ranges.details ? [ranges.details] : [])] : [];
@@ -2344,7 +2452,8 @@ function findRoadmapBulletPhaseInContent(content: string, phaseNum: unknown, pha
   };
 }
 
-function getRoadmapPhaseInternal(cwd: string, phaseNum: unknown): RoadmapPhaseResult | null {
+function getRoadmapPhaseInternal(ctx: ProjectContext, phaseNum: unknown): RoadmapPhaseResult | null {
+  requireProjectContext(ctx, 'getRoadmapPhaseInternal');
   if (!phaseNum) return null;
   const normalizedPhase = stripProjectCodePrefix(phaseNum);
   // #3185: canonical sentinel predicate (SENTINEL_RANGES [0,999]) — this was a local 999-only literal that admitted Phase 0.
@@ -2359,11 +2468,11 @@ function getRoadmapPhaseInternal(cwd: string, phaseNum: unknown): RoadmapPhaseRe
   let roadmapPath: string | undefined;
 
   try {
-    roadmapPath = path.join(planningDir(cwd), 'ROADMAP.md');
+    roadmapPath = path.join(planningDir(ctx), 'ROADMAP.md');
     if (!fs.existsSync(roadmapPath)) return null;
     const roadmapRaw = platformReadSync(roadmapPath);
     if (roadmapRaw === null) throw new Error('missing');
-    const content = extractCurrentMilestone(roadmapRaw, cwd);
+    const content = extractCurrentMilestone(roadmapRaw, ctx);
     const fullContent = stripShippedMilestones(roadmapRaw);
 
     for (const source of roadmapPhaseLookupSources(phaseNum)) {
@@ -2562,7 +2671,12 @@ function scoped(value: MilestoneInfo | null, scope: Scope): { value: MilestoneIn
   return { value, scope };
 }
 
-function getMilestoneInfo(cwd?: string): { value: MilestoneInfo | null; scope: Scope } {
+function getMilestoneInfo(ctx?: ProjectContext): { value: MilestoneInfo | null; scope: Scope } {
+  // An absent context (undefined or null, as before for a falsy root) stays the documented UNREADABLE answer, so this
+  // function still never throws for a missing root; a present value must be a resolved context, so a hand-built string
+  // fails loud at the boundary, as every converted verb does.
+  if (ctx != null) requireProjectContext(ctx, 'getMilestoneInfo');
+  const cwd = ctx?.projectRoot;
   // Declared here but RESOLVED INSIDE the try, so the catch can name the file without
   // moving planningDir() out of the protected region. planningDir throws a plain Error
   // for an invalid GSD_WORKSTREAM/GSD_PROJECT segment, and hoisting the call let that
@@ -2573,7 +2687,7 @@ function getMilestoneInfo(cwd?: string): { value: MilestoneInfo | null; scope: S
   try {
     if (!cwd) return scoped(null, SCOPE.UNREADABLE);
 
-    roadmapPath = path.join(planningDir(cwd), 'ROADMAP.md');
+    roadmapPath = path.join(planningDir(ctx), 'ROADMAP.md');
     const roadmap = platformReadSync(roadmapPath);
     if (roadmap === null) throw new Error('missing');
 
@@ -2585,7 +2699,7 @@ function getMilestoneInfo(cwd?: string): { value: MilestoneInfo | null; scope: S
     let explicitlyNoMilestone = false;
     if (cwd) {
       try {
-        const statePath = path.join(planningDir(cwd), 'STATE.md');
+        const statePath = path.join(planningDir(ctx), 'STATE.md');
         const stateRaw = platformReadSync(statePath);
         if (stateRaw !== null) {
           const milestoneScalar = readStateMilestoneScalar(stateRaw);
@@ -2769,7 +2883,8 @@ type MilestonePhaseFilter = ((dirName: string) => boolean) & {
  *   resolution exactly, including its `GSD_WORKSTREAM` env fallback — every
  *   pre-#2562 call site is unaffected.
  */
-function getMilestonePhaseFilter(cwd: string, versionOverride?: string | null, phaseIdConvention?: string | null, ws?: string | null, context?: ReturnType<typeof phaseIdModule.phaseDirectoryContext>): MilestonePhaseFilter {
+function getMilestonePhaseFilter(ctx: ProjectContext, versionOverride?: string | null, phaseIdConvention?: string | null, ws?: string | null, context?: ReturnType<typeof phaseIdModule.phaseDirectoryContext>): MilestonePhaseFilter {
+  requireProjectContext(ctx, 'getMilestonePhaseFilter');
   const milestonePhaseNums = new Set<string>();
   // #612: the milestone-QUALIFIED form (`{CODE}.{MM}-{PP}`) of each in-scope
   // bracket heading, kept in its OWN set — deliberately not in
@@ -2793,10 +2908,10 @@ function getMilestonePhaseFilter(cwd: string, versionOverride?: string | null, p
   let versionSectionFound = false;
   let scope: Scope = SCOPE.UNREADABLE;
   try {
-    const roadmapPath = path.join(planningDir(cwd, ws), 'ROADMAP.md');
+    const roadmapPath = path.join(planningDir(ctx, ws), 'ROADMAP.md');
     const roadmapContent = platformReadSync(roadmapPath);
     if (roadmapContent === null) throw new Error('missing');
-    const scopedResult = extractCurrentMilestoneScoped(roadmapContent, cwd, ws, phaseIdConvention);
+    const scopedResult = extractCurrentMilestoneScoped(roadmapContent, ctx, ws, phaseIdConvention);
     let roadmap = scopedResult.value;
     // Default: the filter's window IS extractCurrentMilestoneScoped's own
     // window (reused verbatim, not re-derived — ADR-3180 Decision 4c).
@@ -2867,7 +2982,7 @@ function getMilestonePhaseFilter(cwd: string, versionOverride?: string | null, p
     // explicit null still means "resolved and non-bracket." A split convention
     // would widen the ROADMAP side while leaving bracket directories unmatched.
     headingConvention = phaseIdConvention === undefined
-      ? resolvePhaseIdConvention(cwd, ws)
+      ? resolvePhaseIdConvention(ctx, ws)
       : phaseIdConvention;
     // #3262 remains the single owner of the phase-set scan. #612 extends its
     // return with qualified bracket ids rather than restoring the superseded
@@ -3047,15 +3162,17 @@ function getMilestonePhaseFilter(cwd: string, versionOverride?: string | null, p
  */
 function currentMilestoneRawRanges(
   content: string,
-  cwd?: string,
+  ctx?: ProjectContext,
   phaseIdConvention?: string | null,
 ): { primary: { start: number; end: number }; details: { start: number; end: number } | null } | null {
+  if (ctx !== undefined) requireProjectContext(ctx, 'currentMilestoneRawRanges');
+  const cwd = ctx?.projectRoot;
   if (!cwd) return null;
 
   let version: string | null = null;
   let stateAssertsNoMilestone = false;
   try {
-    const statePath = path.join(planningDir(cwd), 'STATE.md');
+    const statePath = path.join(planningDir(ctx), 'STATE.md');
     const stateRaw = platformReadSync(statePath);
     if (stateRaw !== null) {
       const milestoneScalar = readStateMilestoneScalar(stateRaw);
@@ -3166,9 +3283,10 @@ const ACTIVE_SCOPE_PHASE_ENTRY_SRC = `(?:^#{2,4}[ \\t]+Phase\\b|${phaseEntryPref
  * An archive whose `</details>` is missing cannot be told from a wrapper, so
  * `start` stays 0 for it (documented fail-open).
  */
-function activeScope(content: string, cwd?: string): { start: number; end: number } {
+function activeScope(content: string, ctx?: ProjectContext): { start: number; end: number } {
+  if (ctx !== undefined) requireProjectContext(ctx, 'activeScope');
   const tags = bareDetailsTags(content);
-  const headingAt = currentMilestoneRawRanges(content, cwd)?.primary.start;
+  const headingAt = currentMilestoneRawRanges(content, ctx)?.primary.start;
   const open = headingAt !== undefined && !isClosedMilestoneHeading(content.slice(headingAt).split('\n', 1)[0]);
   let anchor: number;
   if (open) {
@@ -3193,13 +3311,14 @@ function activeScope(content: string, cwd?: string): { start: number; end: numbe
   return { start, end: below ? below.at : content.length };
 }
 
-function activeScopeStart(content: string, cwd?: string): number {
-  return activeScope(content, cwd).start;
+function activeScopeStart(content: string, ctx?: ProjectContext): number {
+  if (ctx !== undefined) requireProjectContext(ctx, 'activeScopeStart');
+  return activeScope(content, ctx).start;
 }
 
 /** [start,end) windows of the current milestone, document order; the whole ROADMAP when none resolves. */
-function currentMilestoneWindows(content: string, cwd: string | undefined): Array<{ start: number; end: number }> {
-  const ranges = currentMilestoneRawRanges(content, cwd);
+function currentMilestoneWindows(content: string, ctx: ProjectContext | undefined): Array<{ start: number; end: number }> {
+  const ranges = currentMilestoneRawRanges(content, ctx);
   if (!ranges) return [{ start: 0, end: content.length }];
   // `details` always starts at or after `primary.end` (see `currentMilestoneRawRanges`),
   // so this is document order: a "first window wins" caller means the primary one.
@@ -3210,8 +3329,9 @@ function currentMilestoneWindows(content: string, cwd: string | undefined): Arra
  * Read-only counterpart of `editCurrentMilestone`: the text of each window,
  * with closed-milestone `<details>` blocks hidden exactly as the writers see it.
  */
-function readCurrentMilestone(content: string, cwd: string | undefined): string[] {
-  return currentMilestoneWindows(content, cwd).map((w) => maskShippedBlocks(content.slice(w.start, w.end)).masked);
+function readCurrentMilestone(content: string, ctx: ProjectContext | undefined): string[] {
+  if (ctx !== undefined) requireProjectContext(ctx, 'readCurrentMilestone');
+  return currentMilestoneWindows(content, ctx).map((w) => maskShippedBlocks(content.slice(w.start, w.end)).masked);
 }
 
 /**
@@ -3223,8 +3343,9 @@ function readCurrentMilestone(content: string, cwd: string | undefined): string[
  * scoping for per-phase writers (`phase complete`, `roadmap
  * update-plan-progress` #5483), so neither cuts at the last `</details>`.
  */
-function editCurrentMilestone(content: string, cwd: string | undefined, edit: (text: string) => string): string {
-  const windows = currentMilestoneWindows(content, cwd);
+function editCurrentMilestone(content: string, ctx: ProjectContext | undefined, edit: (text: string) => string): string {
+  if (ctx !== undefined) requireProjectContext(ctx, 'editCurrentMilestone');
+  const windows = currentMilestoneWindows(content, ctx);
   const edited = windows.map((w) => editOutsideShippedBlocks(content.slice(w.start, w.end), edit));
   // Splice last-first so an earlier window's offsets are not shifted by a
   // length-changing mutation in a later window.
@@ -3306,6 +3427,9 @@ export = {
   isRecognizedMilestoneHeading,
   selectMilestoneHeading,
   classifyMilestoneWindow,
+  // #6271: the sanitizer for echoed STATE.md milestone text and the one cause/fix describer for an UNSCOPED decline.
+  echoStateMilestone,
+  describeUnscopedMilestone,
   // #3184: the sole "give me this version's window" composition — see its
   // own doc comment. milestone.cts's destructive-consumer guard consumes
   // this instead of composing locate+select+section-end itself.

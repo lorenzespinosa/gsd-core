@@ -26,6 +26,7 @@ const path = require('node:path');
 
 const fc = require('./helpers/fast-check-setup.cjs');
 const { runGsdTools, createTempProject, cleanup } = require('./helpers.cjs');
+const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
 const {
   resolveModelInternal,
@@ -35,6 +36,7 @@ const {
 } = require('../gsd-core/bin/lib/model-resolver.cjs');
 const { MODEL_PROFILES, RUNTIME_PROFILE_MAP } = require('../gsd-core/bin/lib/model-catalog.cjs');
 const { AGENT_DEFAULT_TIERS } = require('../gsd-core/bin/lib/model-profiles.cjs');
+const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 const ENV_KEYS = ['GSD_RUNTIME', 'GSD_HOME', 'HOME', 'USERPROFILE', 'GSD_WORKSTREAM', 'GSD_PROJECT', 'CLAUDE_CODE_SUBAGENT_MODEL'];
 
@@ -73,8 +75,8 @@ function withEnv(dir, runtime, fn) {
   }
 }
 
-const internalIn = (dir, agent, rt) => withEnv(dir, rt, () => resolveModelInternal(dir, agent));
-const forTierIn = (dir, agent, rt, attempt) => withEnv(dir, rt, () => resolveModelForTier(dir, agent, attempt));
+const internalIn = (dir, agent, rt) => withEnv(dir, rt, () => resolveModelInternal(stubProjectContext(dir), agent));
+const forTierIn = (dir, agent, rt, attempt) => withEnv(dir, rt, () => resolveModelForTier(stubProjectContext(dir), agent, attempt));
 
 describe('#6214: attempt 0 agrees with resolve-model', () => {
   let dir;
@@ -117,14 +119,14 @@ describe('#6214: attempt 0 agrees with resolve-model', () => {
 
   test('provider escalation `from` is the resolve-model model', () => {
     dir = mkProject({ ...ISSUE_CONFIG, dynamic_routing: { ...DR, provider_escalation: ['gpt-x'] } });
-    const r = withEnv(dir, 'codex', () => resolveProviderEscalation(dir, MAPPER, 0, false));
+    const r = withEnv(dir, 'codex', () => resolveProviderEscalation(stubProjectContext(dir), MAPPER, 0, false));
     assert.strictEqual(r.from, LUNA);
     assert.deepStrictEqual(r.attempted, [LUNA]);
   });
 
   test('CLI: resolve-execution --attempt 0 model equals resolve-model', () => {
     dir = mkProject(ISSUE_CONFIG);
-    const env = { HOME: dir, USERPROFILE: dir, GSD_HOME: dir, GSD_RUNTIME: 'codex', CLAUDE_CODE_SUBAGENT_MODEL: '' };
+    const env = isolatedEnv({ home: dir, override: { GSD_HOME: dir, GSD_RUNTIME: 'codex', CLAUDE_CODE_SUBAGENT_MODEL: '' } });
     const picked = runGsdTools(['query', 'resolve-model', MAPPER, '--pick', 'model'], dir, env);
     assert.ok(picked.success, picked.error);
     const exec = runGsdTools(['resolve-execution', MAPPER, '--attempt', '0'], dir, env);

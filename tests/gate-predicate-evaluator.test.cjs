@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Unit tests for the gate-predicate evaluator (pure core) — issue #2008.
+ * Pure-core tests for the gate-predicate evaluator — #2008 / #5318.
  *
  * The evaluator is a pure, deps-injected function:
  *   evaluatePredicate(predicate, context, deps) -> { block, message, details? }
@@ -13,14 +13,16 @@
  *
  * Per RULESET.TESTS.boundary-coverage: exit code boundary (0/1/2), timedOut
  * true/false, message-trim boundary (MAX / MAX+1), timeout pass-through.
- * Per RULESET.TESTS.property-based: interpolation bijection property (fast-check).
+ * Per RULESET.TESTS.property-based-testing: command identity and environment round-trip properties (fast-check).
  */
 
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-const fc = require('fast-check');
+const fc = require('./helpers/fast-check-setup.cjs');
 
 const {
+  LEGACY_CONTEXT_PLACEHOLDER_RE,
+  LegacyContextPlaceholderError,
   evaluatePredicate,
   COMMAND_EXIT_ZERO_DEFAULT_TIMEOUT_MS,
   COMMAND_MAX_OUTPUT_CHARS,
@@ -54,7 +56,7 @@ function fakeShell(preset) {
   const run = (opts) => {
     calls.push(opts);
     return {
-      exitCode: preset.exitCode ?? 0,
+      exitCode: preset.exitCode === undefined ? 0 : preset.exitCode,
       stdout: preset.stdout ?? '',
       stderr: preset.stderr ?? '',
       signal: preset.signal ?? null,
@@ -65,6 +67,18 @@ function fakeShell(preset) {
 }
 
 const baseCtx = { cwd: '/proj', phaseNumber: '03', phaseDir: '/proj/.planning/phases/03-x', phaseReqIds: 'R-1' };
+
+/** Discover the context namespace from the actual shell seam, rather than a second name roster. */
+function phaseContextVariableNames() {
+  const shell = fakeShell({ exitCode: 0 });
+  evaluatePredicate({ kind: 'command-exit-zero', command: 'true' }, baseCtx, { runBoundedShell: shell.run });
+  assert.deepEqual(shell.calls[0].env, {
+    GSD_GATE_PHASE_NUMBER: baseCtx.phaseNumber,
+    GSD_GATE_PHASE_DIR: baseCtx.phaseDir,
+    GSD_GATE_PHASE_REQ_IDS: baseCtx.phaseReqIds,
+  });
+  return Object.keys(shell.calls[0].env).map((name) => name.slice('GSD_GATE_'.length));
+}
 
 // ─── command-exit-zero: exit-code boundary (0 / 1 / 2) ─────────────────────────
 
@@ -100,6 +114,14 @@ describe('evaluatePredicate — command-exit-zero exit mapping', () => {
       { runBoundedShell: shell.run },
     );
     assert.equal(res.block, true);
+  });
+
+  test('a signal-only result with a null exit code blocks', () => {
+    const shell = fakeShell({ exitCode: null, signal: 'SIGKILL' });
+    const result = evaluatePredicate({ kind: 'command-exit-zero', command: 'x' }, baseCtx, { runBoundedShell: shell.run });
+    assert.equal(result.block, true);
+    assert.equal(result.details.exitCode, null);
+    assert.equal(result.details.signal, 'SIGKILL');
   });
 
   test('exit 127 (ENOENT) => block:true, surfaces not-found', () => {
@@ -160,40 +182,70 @@ describe('evaluatePredicate — command-exit-zero timeout', () => {
   });
 });
 
-// ─── interpolation ────────────────────────────────────────────────────────────
+// ─── phase context transport ──────────────────────────────────────────────────
 
-describe('evaluatePredicate — interpolation', () => {
-  test('${PHASE_DIR}, ${PHASE_NUMBER}, ${PHASE_REQ_IDS} are substituted', () => {
+describe('evaluatePredicate — phase context environment', () => {
+  test('phase values are environment data and command text is unchanged', () => {
+    for (const accepted of ['echo "$PHASE_DIRECTORY"', 'echo "$PHASE_DIR_OLD"', 'echo "$GSD_GATE_PHASE_DIR"']) {
+      const acceptedShell = fakeShell({ exitCode: 0 });
+      evaluatePredicate({ kind: 'command-exit-zero', command: accepted }, baseCtx, { runBoundedShell: acceptedShell.run });
+      assert.equal(acceptedShell.calls[0].command, accepted);
+    }
     const shell = fakeShell({ exitCode: 0 });
+    const command = 'check "$GSD_GATE_PHASE_DIR" "$GSD_GATE_PHASE_NUMBER" "$GSD_GATE_PHASE_REQ_IDS" ${HOME} $OTHER_VAR';
     evaluatePredicate(
-      { kind: 'command-exit-zero', command: 'check ${PHASE_DIR} ${PHASE_NUMBER} ${PHASE_REQ_IDS}' },
+      { kind: 'command-exit-zero', command },
       baseCtx,
       { runBoundedShell: shell.run },
     );
-    assert.equal(
-      shell.calls[0].command,
-      'check /proj/.planning/phases/03-x 03 R-1',
-    );
+    assert.equal(shell.calls[0].command, command);
+    assert.deepEqual(shell.calls[0].env, {
+      GSD_GATE_PHASE_NUMBER: baseCtx.phaseNumber,
+      GSD_GATE_PHASE_DIR: baseCtx.phaseDir,
+      GSD_GATE_PHASE_REQ_IDS: baseCtx.phaseReqIds,
+    });
   });
 
-  test('undefined context var => empty string (no leftover placeholder)', () => {
+  test('missing phase values are explicit empty environment values', () => {
     const shell = fakeShell({ exitCode: 0 });
     evaluatePredicate(
-      { kind: 'command-exit-zero', command: 'check ${PHASE_REQ_IDS}' },
+      { kind: 'command-exit-zero', command: 'check "$GSD_GATE_PHASE_REQ_IDS"' },
       { cwd: '/proj' },
       { runBoundedShell: shell.run },
     );
-    assert.equal(shell.calls[0].command, 'check ');
+    assert.deepEqual(shell.calls[0].env, {
+      GSD_GATE_PHASE_NUMBER: '', GSD_GATE_PHASE_DIR: '', GSD_GATE_PHASE_REQ_IDS: '',
+    });
   });
 
-  test('foreign ${HOME} placeholder left untouched (shell interprets)', () => {
-    const shell = fakeShell({ exitCode: 0 });
-    evaluatePredicate(
-      { kind: 'command-exit-zero', command: 'echo ${HOME}' },
-      baseCtx,
-      { runBoundedShell: shell.run },
-    );
-    assert.equal(shell.calls[0].command, 'echo ${HOME}');
+  test('each retired context spelling is rejected before execution, including quoted forms', () => {
+    for (const name of phaseContextVariableNames()) {
+      for (const spelling of [
+        `\${${name}}`,
+        `$${name}`,
+        `\${${name}:-fallback}`,
+        `\${${name}%/*}`,
+        `\${#${name}}`,
+        `\${!${name}}`,
+      ]) {
+        for (const quote of ['', "'", '"']) {
+          const shell = fakeShell({ exitCode: 0 });
+          assert.throws(
+            () => evaluatePredicate(
+              { kind: 'command-exit-zero', command: 'check ' + quote + spelling + quote },
+              baseCtx,
+              { runBoundedShell: shell.run },
+            ),
+            (err) => {
+              assert.ok(err instanceof LegacyContextPlaceholderError);
+              assert.deepEqual({ retired: err.retired, replacement: err.replacement }, { retired: name, replacement: 'GSD_GATE_' + name });
+              return true;
+            },
+          );
+          assert.deepEqual(shell.calls, []);
+        }
+      }
+    }
   });
 });
 
@@ -212,7 +264,7 @@ describe('evaluatePredicate — message trimming', () => {
     assert.equal(res.message.length, COMMAND_MAX_OUTPUT_CHARS);
   });
 
-  test('stderr exactly at COMMAND_MAX_OUTPUT_CHARS is not trimmed (boundary)', () => {
+  test('stderr exactly at COMMAND_MAX_OUTPUT_CHARS is trimmed to fit the exit prefix (boundary)', () => {
     const exact = 'E'.repeat(COMMAND_MAX_OUTPUT_CHARS);
     const shell = fakeShell({ exitCode: 1, stderr: exact });
     const res = evaluatePredicate(
@@ -221,6 +273,197 @@ describe('evaluatePredicate — message trimming', () => {
       { runBoundedShell: shell.run },
     );
     assert.equal(res.message.length, COMMAND_MAX_OUTPUT_CHARS);
+  });
+
+  // #5593: ADR-2008 says the message keeps the TAIL of the output (errors land last).
+  const run = (shellResult, command = 'x') => evaluatePredicate(
+    { kind: 'command-exit-zero', command },
+    baseCtx,
+    { runBoundedShell: fakeShell(shellResult).run },
+  );
+
+  const exitPrefix = (code) => `command exited ${code}: `;
+  const TIMEOUT_PREFIX = 'command timed out after 30s: ';
+
+  const assertCappedTail = (res, prefix, filler) => {
+    const tail = filler.repeat(COMMAND_MAX_OUTPUT_CHARS - prefix.length - 'MARKER'.length) + 'MARKER';
+    assert.equal(res.message, prefix + tail);
+  };
+
+  test('non-zero exit keeps the stderr tail and the exit prefix within the cap', () => {
+    assertCappedTail(run({ exitCode: 3, stderr: 'E'.repeat(COMMAND_MAX_OUTPUT_CHARS + 50) + 'MARKER' }), exitPrefix(3), 'E');
+  });
+
+  test('non-zero exit keeps the stdout tail when stderr is empty', () => {
+    assertCappedTail(
+      run({ exitCode: 2, stderr: '', stdout: 'O'.repeat(COMMAND_MAX_OUTPUT_CHARS + 50) + 'MARKER' }),
+      exitPrefix(2),
+      'O',
+    );
+  });
+
+  test('timeout keeps the stderr tail and the timeout prefix within the cap', () => {
+    assertCappedTail(
+      run({ timedOut: true, exitCode: null, stderr: 'E'.repeat(COMMAND_MAX_OUTPUT_CHARS + 50) + 'MARKER' }),
+      TIMEOUT_PREFIX,
+      'E',
+    );
+  });
+
+  test('timeout with empty stderr keeps the HEAD of a long command (program name survives)', () => {
+    const command = 'myprog --flag ' + 'a'.repeat(COMMAND_MAX_OUTPUT_CHARS) + ' TAILEND';
+    const res = run({ timedOut: true, exitCode: null, stderr: '' }, command);
+    const head = command.slice(0, COMMAND_MAX_OUTPUT_CHARS - TIMEOUT_PREFIX.length);
+    assert.equal(res.message, TIMEOUT_PREFIX + head);
+  });
+
+  test('tail cut between an emoji surrogate pair drops the orphaned low surrogate', () => {
+    const prefix = exitPrefix(3);
+    const budget = COMMAND_MAX_OUTPUT_CHARS - prefix.length;
+    // slice(-budget) starts exactly on the emoji's low surrogate.
+    const stderr = 'E'.repeat(10) + '\u{1F600}' + 'T'.repeat(budget - 7) + 'MARKER';
+    const tail = run({ exitCode: 3, stderr }).message.slice(prefix.length);
+    assert.equal(tail, 'T'.repeat(budget - 7) + 'MARKER');
+  });
+
+  // prefix.length + output.length at {cap-1, cap, cap+1}: only cap+1 may cut, and by exactly one char.
+  for (const [label, prefix, mk] of [
+    ['non-zero exit', exitPrefix(3), (stderr) => ({ exitCode: 3, stderr })],
+    ['timeout', TIMEOUT_PREFIX, (stderr) => ({ timedOut: true, exitCode: null, stderr })],
+  ]) {
+    for (const delta of [-1, 0, 1]) {
+      test(`${label}: prefix + output length = cap${delta >= 0 ? '+' : ''}${delta}`, () => {
+        const len = COMMAND_MAX_OUTPUT_CHARS - prefix.length + delta;
+        const out = 'a'.repeat(len - 1) + 'Z';
+        const { message } = run(mk(out));
+        assert.equal(message.length, Math.min(prefix.length + len, COMMAND_MAX_OUTPUT_CHARS));
+        assert.equal(message, prefix + out.slice(-(COMMAND_MAX_OUTPUT_CHARS - prefix.length)));
+      });
+    }
+  }
+
+  test('timeout with empty stderr does not end on a lone high surrogate', () => {
+    const prefix = TIMEOUT_PREFIX;
+    const budget = COMMAND_MAX_OUTPUT_CHARS - prefix.length;
+    const command = 'a'.repeat(budget - 1) + '\u{1F600}tail';
+    const { message } = run({ timedOut: true, exitCode: null, stderr: '' }, command);
+    assert.ok(!/[\uD800-\uDBFF]$/.test(message));
+    assert.ok(message.length <= COMMAND_MAX_OUTPUT_CHARS);
+  });
+
+  test('timeout with empty stderr keeps a short command that genuinely ends in a lone high surrogate', () => {
+    const command = 'echo \uD83D';
+    assert.equal(run({ timedOut: true, exitCode: null, stderr: '' }, command).message, `${TIMEOUT_PREFIX}${command}`);
+  });
+
+  // Head branch (timeout, empty stderr): prefix + command length at {cap-1, cap, cap+1}; only cap+1 may cut.
+  for (const delta of [-1, 0, 1]) {
+    test(`timeout head: prefix + command length = cap${delta >= 0 ? '+' : ''}${delta}`, () => {
+      const prefix = TIMEOUT_PREFIX;
+      const len = COMMAND_MAX_OUTPUT_CHARS - prefix.length + delta;
+      const command = 'A' + 'a'.repeat(len - 1);
+      const { message } = run({ timedOut: true, exitCode: null, stderr: '' }, command);
+      assert.equal(message, prefix + command.slice(0, COMMAND_MAX_OUTPUT_CHARS - prefix.length));
+      assert.equal(message.length, Math.min(prefix.length + len, COMMAND_MAX_OUTPUT_CHARS));
+    });
+  }
+
+  test('property: message never exceeds the cap and keeps the output tail', () => {
+    fc.assert(
+      fc.property(
+        fc.string({ unit: 'binary', maxLength: COMMAND_MAX_OUTPUT_CHARS + 200 }),
+        fc.integer({ min: 1, max: 255 }),
+        (output, exitCode) => {
+          const { message } = run({ exitCode, stderr: output });
+          const prefix = exitPrefix(exitCode);
+          if (message.length > COMMAND_MAX_OUTPUT_CHARS) return false;
+          if (output.trim() === '') return message === `command exited ${exitCode}`;
+          const kept = message.slice(prefix.length);
+          // a cut may drop one orphaned low surrogate, never more
+          return output.endsWith(kept) && (kept.length === output.length || kept.length >= COMMAND_MAX_OUTPUT_CHARS - prefix.length - 1);
+        },
+      ),
+    );
+  });
+
+  // Well-formed input (astral chars make cuts land mid-pair) must yield a well-formed message on every path.
+  const wellFormed = fc.string({
+    unit: fc.constantFrom('a', 'b', '\u{1F600}'),
+    minLength: COMMAND_MAX_OUTPUT_CHARS - 40,
+    maxLength: COMMAND_MAX_OUTPUT_CHARS + 40,
+  });
+
+  test('property: a cut never leaves a lone surrogate on any path (exit/stdout/timeout stderr/timeout head)', () => {
+    fc.assert(
+      fc.property(wellFormed, (text) => {
+        for (const [shell, command] of [
+          [{ exitCode: 3, stderr: text }],
+          [{ exitCode: 3, stderr: '', stdout: text }],
+          [{ timedOut: true, exitCode: null, stderr: text }],
+          [{ timedOut: true, exitCode: null, stderr: '' }, text],
+        ]) {
+          const { message } = run(shell, command);
+          if (message.length > COMMAND_MAX_OUTPUT_CHARS || !message.isWellFormed()) return false;
+        }
+        return true;
+      }),
+    );
+  });
+
+  test('property: timeout stderr and stdout fallback keep the output tail within the cap', () => {
+    fc.assert(
+      fc.property(fc.string({ unit: 'binary', minLength: 1, maxLength: COMMAND_MAX_OUTPUT_CHARS + 200 }).filter((o) => o.trim() !== ''), (output) => {
+        for (const [shell, prefix] of [
+          [{ timedOut: true, exitCode: null, stderr: output }, TIMEOUT_PREFIX],
+          [{ exitCode: 3, stderr: '', stdout: output }, exitPrefix(3)],
+        ]) {
+          const { message } = run(shell);
+          const kept = message.slice(prefix.length);
+          if (message.length > COMMAND_MAX_OUTPUT_CHARS || !message.startsWith(prefix) || !output.endsWith(kept)) return false;
+          // the whole tail that fits is kept (a cut may drop one orphaned low surrogate)
+          if (kept.length !== output.length && kept.length < COMMAND_MAX_OUTPUT_CHARS - prefix.length - 1) return false;
+        }
+        return true;
+      }),
+    );
+  });
+
+  test('whitespace-only stderr falls back to stdout on exit', () => {
+    assert.equal(run({ exitCode: 1, stderr: ' \n', stdout: 'real error' }).message, `${exitPrefix(1)}real error`);
+  });
+
+  test('whitespace-only stderr on timeout shows the command head, not stdout', () => {
+    assert.equal(
+      run({ timedOut: true, exitCode: null, stderr: '\t\n', stdout: 'ignored' }, 'myprog').message,
+      `${TIMEOUT_PREFIX}myprog`,
+    );
+  });
+
+  test('whitespace-only stderr and stdout give the bare exit message', () => {
+    assert.equal(run({ exitCode: 1, stderr: ' ', stdout: '\n' }).message, 'command exited 1');
+  });
+
+  test('oversized prefix never pushes the message over the cap', () => {
+    const code = 'x'.repeat(COMMAND_MAX_OUTPUT_CHARS + 5);
+    const { message } = run({ exitCode: code, stderr: 'boom' });
+    assert.equal(message, `command exited ${code}: `.slice(0, COMMAND_MAX_OUTPUT_CHARS));
+  });
+
+  test('prefix at cap-1, cap and cap+1 units: one text unit, prefix whole, prefix cut', () => {
+    const codeFor = (prefixLen) => 'x'.repeat(prefixLen - exitPrefix('').length);
+    const at = (prefixLen) => run({ exitCode: codeFor(prefixLen), stderr: 'boom' }).message;
+    const cap = COMMAND_MAX_OUTPUT_CHARS;
+    assert.equal(at(cap - 1), exitPrefix(codeFor(cap - 1)) + 'm');
+    assert.equal(at(cap), exitPrefix(codeFor(cap)));
+    assert.equal(at(cap + 1), exitPrefix(codeFor(cap + 1)).slice(0, cap));
+  });
+
+  test('short output is kept whole after the prefix', () => {
+    assert.equal(run({ exitCode: 1, stderr: 'boom' }).message, `${exitPrefix(1)}boom`);
+  });
+
+  test('empty output yields no colon', () => {
+    assert.equal(run({ exitCode: 1, stderr: '', stdout: '' }).message, 'command exited 1');
   });
 });
 
@@ -246,6 +489,15 @@ describe('evaluatePredicate — malformed predicate throws (maps to check-cmd fa
       () => evaluatePredicate({ kind: 'command-exit-zero', command: '   ' }, baseCtx, { runBoundedShell: fakeShell({}).run }),
       /command/i,
     );
+  });
+
+  test('command-length boundary accepts max-1 and max without rewriting', () => {
+    for (const length of [COMMAND_MAX_LENGTH - 1, COMMAND_MAX_LENGTH]) {
+      const shell = fakeShell({ exitCode: 0 });
+      const command = 'x'.repeat(length);
+      evaluatePredicate({ kind: 'command-exit-zero', command }, baseCtx, { runBoundedShell: shell.run });
+      assert.equal(shell.calls[0].command, command);
+    }
   });
 
   test('oversized command throws (ARGV-overflow guard)', () => {
@@ -313,40 +565,29 @@ describe('evaluatePredicate — exported contract surface', () => {
   });
 });
 
-// ─── property-based: interpolation bijection on non-placeholder strings ───────
+// ─── properties: command identity and context round-trip ───────────────────────
 
-describe('evaluatePredicate — interpolation property (fast-check)', () => {
-  test('strings without the 3 placeholders pass through unchanged', () => {
-    fc.assert(
-      fc.property(
-        fc.string({ maxLength: 40 }).filter((s) => s.trim().length > 0 && !/\$\{(PHASE_NUMBER|PHASE_DIR|PHASE_REQ_IDS)\}/.test(s)),
-        (cmd) => {
+describe('evaluatePredicate — phase transport properties (fast-check)', () => {
+  test('accepted commands are byte-for-byte identical regardless of context', () => {
+    fc.assert(fc.property(
+      fc.string({ minLength: 1, maxLength: 80 }).filter((s) => s.trim().length > 0 && !LEGACY_CONTEXT_PLACEHOLDER_RE.test(s)),
+      fc.option(fc.string({ maxLength: 80 }), { nil: undefined }),
+      fc.option(fc.string({ maxLength: 80 }), { nil: undefined }),
+      fc.option(fc.string({ maxLength: 80 }), { nil: undefined }),
+      (command, phaseNumber, phaseDir, phaseReqIds) => {
         const shell = fakeShell({ exitCode: 0 });
         evaluatePredicate(
-          { kind: 'command-exit-zero', command: cmd },
-          baseCtx,
+          { kind: 'command-exit-zero', command },
+          { cwd: '/proj', phaseNumber, phaseDir, phaseReqIds },
           { runBoundedShell: shell.run },
         );
-        // sh -c receives exactly the input; only the 3 known placeholders would have been rewritten.
-        assert.equal(shell.calls[0].command, cmd);
-      }),
-      { numRuns: 100 },
-    );
-  });
-
-  test('every placeholder is fully replaced (no leftover ${PHASE_*})', () => {
-    fc.assert(
-      fc.property(fc.string({ maxLength: 20 }), (noise) => {
-        const cmd = `${noise} ${noise}`;
-        const shell = fakeShell({ exitCode: 0 });
-        evaluatePredicate(
-          { kind: 'command-exit-zero', command: `\${PHASE_DIR}${cmd}\${PHASE_NUMBER}` },
-          baseCtx,
-          { runBoundedShell: shell.run },
-        );
-        assert.doesNotMatch(shell.calls[0].command, /\$\{PHASE_(DIR|NUMBER|REQ_IDS)\}/);
-      }),
-      { numRuns: 100 },
-    );
+        assert.equal(shell.calls[0].command, command);
+        assert.deepEqual(shell.calls[0].env, {
+          GSD_GATE_PHASE_NUMBER: phaseNumber ?? '',
+          GSD_GATE_PHASE_DIR: phaseDir ?? '',
+          GSD_GATE_PHASE_REQ_IDS: phaseReqIds ?? '',
+        });
+      },
+    ), { numRuns: 100 });
   });
 });

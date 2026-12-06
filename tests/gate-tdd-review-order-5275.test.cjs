@@ -18,6 +18,7 @@ const { createTempGitProject, cleanup } = require('./helpers.cjs');
 
 const { evaluateTddReviewCheckpoint } = require('../gsd-core/bin/lib/gate-tdd-review-checkpoint.cjs');
 const { commitIsAncestor } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 function git(dir, env, ...args) {
   return execFileSync(
@@ -48,7 +49,7 @@ function withProject(plans, build, fn) {
       fs.writeFileSync(file, content);
     }
     build(dir);
-    const result = evaluateTddReviewCheckpoint({ projectDir: dir, args: ['1'] });
+    const result = evaluateTddReviewCheckpoint({ ctx: resolveProjectContext(dir), args: ['1'] });
     assert.equal(result.failure, undefined, 'not a usage failure');
     return fn(result.payload);
   } finally {
@@ -75,10 +76,28 @@ describe('#5275 RED must precede GREEN by ancestry', () => {
       assert.equal(row.reason, 'green_before_red');
       assert.deepEqual(row.missing, [], 'both commits exist: nothing is missing, the order is wrong');
       assert.ok(
-        out.table.includes('Plan 01-01 GREEN precedes RED: no feat(...) commit descends from a test(...) commit.'),
+        out.table.includes('Plan 01-01 GREEN precedes RED: no feat(...) or fix(...) commit descends from a test(...) commit.'),
         out.table,
       );
       assert.ok(!out.table.includes('missing:'), 'an order violation is not reported as a missing commit');
+    });
+  });
+
+  test('fix before test is a violation too (#5274 x #5275)', () => {
+    withProject(ONE, (d) => { commit(d, 'fix(01-01): green first'); commit(d, 'test(01-01): red later'); }, (out) => {
+      assert.equal(out.violations, 1);
+      assert.equal(out.block, true);
+      assert.equal(out.rows[0].status, 'FAIL');
+      assert.equal(out.rows[0].reason, 'green_before_red');
+      assert.deepEqual(out.rows[0].missing, []);
+      assert.ok(
+        out.table.includes('Plan 01-01 GREEN precedes RED: no feat(...) or fix(...) commit descends from a test(...) commit.'),
+        out.table,
+      );
+      assert.ok(
+        out.table.includes('Expected commit pattern: test(01-01): ... → feat(01-01): ... or fix(01-01): ...'),
+        out.table,
+      );
     });
   });
 
@@ -170,7 +189,7 @@ describe('#5275 RED must precede GREEN by ancestry', () => {
 
 describe('#5275 commitIsAncestor maps git answers to true / false / null', () => {
   const answer = (exitCode, extra = {}) => () => ({ exitCode, stdout: '', stderr: '', timedOut: false, ...extra });
-  const ask = (runner, sha = 'a'.repeat(40), of = 'b'.repeat(40)) => commitIsAncestor(process.cwd(), sha, of, runner);
+  const ask = (runner, sha = 'a'.repeat(40), of = 'b'.repeat(40)) => commitIsAncestor(resolveProjectContext(process.cwd()), sha, of, runner);
 
   test('exit 0 is an ancestor, exit 1 is not', () => {
     assert.equal(ask(answer(0)), true);

@@ -5,10 +5,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { runGsdTools, createTempProject, cleanup, toPosixPath } = require('./helpers.cjs');
+const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const { createFixture } = require('./fixtures/index.cjs');
 const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { extractCurrentMilestone } = require('../gsd-core/bin/lib/roadmap-parser.cjs');
 const { tokenizeHeadings } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
+const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 const projects = new Set();
 
@@ -915,7 +917,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
           fs.appendFileSync(planning(dir, 'ROADMAP.md'), '\n```md\n### [CK.02] 02: Example\n```\n');
         }
         const before = snapshotTree(planning(dir));
-        const result = runGsdTools(['--json-errors', 'phase', 'remove', argument, '--force'], dir, { HOME: dir, USERPROFILE: dir });
+        const result = runGsdTools(['--json-errors', 'phase', 'remove', argument, '--force'], dir, isolatedEnv({ home: dir }));
         assert.equal(result.success, false, result.output);
         assert.equal(JSON.parse(result.error).reason, 'usage');
         assert.deepEqual(snapshotTree(planning(dir)), before);
@@ -940,7 +942,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
       test(`${argument} refuses a slug mismatch without writing`, () => {
         const dir = removalFixture(['01', '02', '03']);
         const before = snapshotTree(planning(dir));
-        const result = runGsdTools(['--json-errors', 'phase', 'remove', argument, '--force'], dir, { HOME: dir, USERPROFILE: dir });
+        const result = runGsdTools(['--json-errors', 'phase', 'remove', argument, '--force'], dir, isolatedEnv({ home: dir }));
         assert.equal(result.success, false, result.output);
         const payload = JSON.parse(result.error);
         assert.equal(payload.reason, 'usage');
@@ -987,7 +989,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
   test('review 1025 Minor-4 begin-phase clearly refuses a qualified phase before writing', () => {
     const dir = removalFixture(['01', '02', '03']);
     const before = snapshotTree(planning(dir));
-    const result = runGsdTools(['--json-errors', 'state', 'begin-phase', '--phase', 'CK.02-02', '--name', 'two', '--plans', '1'], dir, { HOME: dir, USERPROFILE: dir });
+    const result = runGsdTools(['--json-errors', 'state', 'begin-phase', '--phase', 'CK.02-02', '--name', 'two', '--plans', '1'], dir, isolatedEnv({ home: dir }));
     assert.equal(result.success, false, result.output);
     const payload = JSON.parse(result.error);
     assert.equal(payload.reason, 'usage');
@@ -1085,7 +1087,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
         [
           '# Roadmap',
           '',
-          '## Goals for v2.0',
+          '## v2.0 Goals',
           '',
           'Ship the thing.',
           '',
@@ -1119,7 +1121,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
         const result = runGsdTools(args, dir);
 
         assert.equal(result.success, false, result.output);
-        assert.match(result.error, /Goals for v2\.0/);
+        assert.match(result.error, /v2\.0 Goals/);
         assert.match(result.error, /\[CK\.02\] v2\.0/);
         assert.deepEqual(snapshotTree(planning(dir)), before);
       });
@@ -1133,7 +1135,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
       const result = runGsdTools(['phase', 'add', 'First'], dir);
 
       assert.equal(result.success, false, result.output);
-      assert.match(result.error, /Goals for v2\.0/);
+      assert.match(result.error, /v2\.0 Goals/);
       assert.deepEqual(snapshotTree(planning(dir)), before);
     });
   });
@@ -1328,7 +1330,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
     const inserted = roadmap.indexOf('### [CK.02] 01.01: Hotfix (INSERTED)');
     const liveTwo = roadmap.indexOf('### [CK.02] 02: Live Two');
     assert.equal(liveOne < inserted && inserted < liveTwo, true, 'insert must follow the live target heading');
-    const current = extractCurrentMilestone(roadmap, dir);
+    const current = extractCurrentMilestone(roadmap, resolveProjectContext(dir));
     assert.equal(current.includes('### [CK.02] 01.01: Hotfix (INSERTED)'), true);
   });
 
@@ -1381,7 +1383,7 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
     const fenceStart = roadmap.indexOf('```md');
     assert.equal(liveOne < inserted && inserted < fenceStart, true, 'insert must land before the fence');
 
-    const current = extractCurrentMilestone(roadmap, dir);
+    const current = extractCurrentMilestone(roadmap, resolveProjectContext(dir));
     const headingTexts = tokenizeHeadings(current).map((heading) => heading.text);
     assert.equal(headingTexts.some((text) => text.startsWith('[CK.02] 01.01: Hotfix')), true);
   });
